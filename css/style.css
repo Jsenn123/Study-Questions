@@ -348,6 +348,13 @@ pre {
   color: var(--text-primary);
 }
 
+/* 题卡头部的收藏按钮：复用 .icon-btn 的尺寸与悬停，仅在已收藏时点亮。
+   单开一个类而不给 .icon-btn 加修饰，是因为标题栏的主题按钮共用 .icon-btn，
+   不该被收藏态的配色影响（该色走变量，亮/暗主题各自取值） */
+.star-btn.starred {
+  color: var(--warning);
+}
+
 /* ============ 主内容容器 ============ */
 
 #app {

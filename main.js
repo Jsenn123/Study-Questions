@@ -28,6 +28,14 @@ const WINDOW_BG = { light: "#f5f6f8", dark: "#0e1116" };
 
 let win = null;
 
+// 请求尺寸与实测尺寸之差。
+// Windows 会给无边框窗口加一圈不可见的拉伸边框，于是 getBounds() 会比构造时请求的
+// 宽高大几个像素。若把实测值直接存下来、下次再当请求值传回去，窗口每启动一次就会
+// 长大一点。这里在窗口创建后测出该偏差，保存时反向扣除，使「存 → 取 → 存」成为不动点。
+let sizeDelta = null;
+// 本次构造请求的尺寸，measureSizeDelta 以它为基准
+let requestedSize = { w: 1100, h: 760 };
+
 // ---- 窗口尺寸/位置记忆 ----
 
 function statePath() {
@@ -51,23 +59,54 @@ function loadWindowState() {
   }
   return null;
 }
-// 记录当前窗口位置与尺寸；最小化 / 全屏状态下的 bounds 无意义，跳过
+// 记录当前窗口位置与尺寸；最小化 / 全屏状态下的 bounds 无意义，跳过。
+// 拖动窗口会高频触发 resize/move，故写文件由 scheduleWindowStateSave 去抖。
 function saveWindowState() {
+  saveTimer = null;
   if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen())
     return;
+  // 偏差尚未测出时宁可不写：写下去的是未经换算的实测值，反而会让窗口逐次变大
+  if (!sizeDelta) return;
   try {
-    fs.writeFileSync(statePath(), JSON.stringify(win.getNormalBounds()));
+    const b = win.getNormalBounds();
+    fs.writeFileSync(
+      statePath(),
+      JSON.stringify({
+        x: b.x,
+        y: b.y,
+        width: b.width - sizeDelta.w,
+        height: b.height - sizeDelta.h,
+      }),
+    );
   } catch (e) {}
+}
+
+let saveTimer = null;
+function scheduleWindowStateSave() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveWindowState, 400);
+}
+
+// 测出「实测 bounds − 构造请求值」，保存时扣除（见 sizeDelta）。
+// 只在未最大化 / 未全屏时测量，否则 getNormalBounds 与请求值对不上。
+function measureSizeDelta() {
+  if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return;
+  const b = win.getNormalBounds();
+  sizeDelta = { w: b.width - requestedSize.w, h: b.height - requestedSize.h };
 }
 
 // ---- 窗口创建 ----
 
 function createWindow() {
   const saved = loadWindowState();
+  // 本次构造请求的尺寸，供 measureSizeDelta 求偏差
+  const reqW = saved ? saved.width : 1100;
+  const reqH = saved ? saved.height : 760;
+  requestedSize = { w: reqW, h: reqH };
 
   win = new BrowserWindow({
-    width: saved ? saved.width : 1100,
-    height: saved ? saved.height : 760,
+    width: reqW,
+    height: reqH,
     x: saved ? saved.x : undefined,
     y: saved ? saved.y : undefined,
     // 低于该尺寸时双栏布局会挤在一起，故设下限（此时 CSS 会切换为单栏）
@@ -100,8 +139,18 @@ function createWindow() {
     }
   });
 
-  win.on("resize", saveWindowState);
-  win.on("move", saveWindowState);
+  // 立刻测出尺寸偏差。这里不能用 ready-to-show：窗口显示前系统就可能触发一次 move，
+  // 那样会在偏差尚未测出时先把未经换算的尺寸写进状态文件。
+  measureSizeDelta();
+  win.on("resize", scheduleWindowStateSave);
+  win.on("move", scheduleWindowStateSave);
+  // 关闭时把去抖中尚未落盘的改动补写一次
+  win.on("close", () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveWindowState();
+    }
+  });
   win.on("closed", () => {
     win = null;
   });

@@ -11,7 +11,28 @@
   "build": {
     "appId": "com.jsenn123.study-questions",
     "productName": "在线刷题",
-    "icon": "assets/icon.png"
+    "icon": "assets/icon.png",
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "在线刷题",
+      "installerLanguages": [
+        "zh_CN"
+      ],
+      "displayLanguageSelector": false,
+      "language": "2052",
+      "include": "build/installer.nsh"
+    },
+    "artifactName": "${name}-${version}-setup.${ext}"
   },
   "repository": {
     "type": "git",
@@ -26,6 +47,7 @@
   },
   "homepage": "https://github.com/Jsenn123/Study-Questions#readme",
   "devDependencies": {
-    "electron": "^44.7.0"
+    "electron": "^44.7.0",
+    "electron-builder": "^26.17.0"
   }
 }

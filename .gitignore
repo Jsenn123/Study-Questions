@@ -3,3 +3,8 @@
 
 # === node_modules ===
 node_modules/
+
+# === 构建产物 ===
+# 注意：build/ 不能忽略，那里放的是 installer.nsh 这类打包源文件
+dist/
+

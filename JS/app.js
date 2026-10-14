@@ -23,6 +23,9 @@ var AppState = {
   startTime: null, // 开始答题的时间戳
   endTime: null, // 提交/结束的时间戳
   timerInterval: null, // 计时器句柄
+  // 「重做错题」构造的临时题库不写回 quizBanks，其错题/收藏仍须记在来源题库名下；
+  // 此项保存来源题库标题，非重做会话时恒为 null（见 bankKey）
+  sourceBankTitle: null,
 };
 
 // ============ 工具函数 ============
@@ -359,7 +362,8 @@ function initDesktopChrome() {
 }
 
 // ============ 本地存储 ============
-// 使用的 localStorage 键：quizTheme（主题）、quizView（当前视图）、quizBanks（题库列表）
+// 使用的 localStorage 键：quizTheme（主题）、quizView（当前视图）、quizBanks（题库列表）、
+// quizMistakes（错题与收藏）
 // 记录当前视图，刷新后仍停留在同一页。
 // 注意：只持久化视图名，答题进度、当前题库、作答模式都不持久化，
 // 所以答题页与结果页本质上无法恢复，switchView 会在缺少题库时回退到首页。
@@ -376,6 +380,67 @@ function loadSavedView() {
   }
 }
 
+// ---- 错题本 / 收藏 ----
+// 结构：{ [题库标题]: { wrong: [q.id...], starred: [q.id...] } }
+// 题号用 parseQBlock 产出的 q.id（字符串）而非数组下标：将来题库支持乱序后，
+// 下标会整体错位、把错题记到别的题上，而题号始终跟着题目本身。
+function loadMistakes() {
+  try {
+    var d = localStorage.getItem("quizMistakes");
+    return d ? JSON.parse(d) : {};
+  } catch (e) {
+    return {};
+  }
+}
+function saveMistakes(data) {
+  try {
+    localStorage.setItem("quizMistakes", JSON.stringify(data));
+  } catch (e) {}
+}
+// 取某题库的记录。数据被外部改坏（字段缺失 / 不是数组）时在内存里补成空数组，
+// 让调用方少写判空；补出来的空对象不写回存储，故纯读取路径（如渲染首页）不会产生副作用
+function bankMistakes(data, title) {
+  if (!data[title]) data[title] = { wrong: [], starred: [] };
+  if (!Array.isArray(data[title].wrong)) data[title].wrong = [];
+  if (!Array.isArray(data[title].starred)) data[title].starred = [];
+  return data[title];
+}
+// 本次答题该归集到哪个题库：重做错题时当前题库是临时子集，
+// 记录仍要落在来源题库名下（见 AppState.sourceBankTitle）
+function bankKey() {
+  if (!AppState.currentBank) return null;
+  return AppState.sourceBankTitle || AppState.currentBank.title;
+}
+// 抹掉某题库的错题与收藏。用于删除题库、以及同名题库被重新导入覆盖时：
+// 两种情况下旧的题号都可能已指向另一道题，留着比丢掉更糟
+function clearMistakesFor(title) {
+  var data = loadMistakes();
+  delete data[title];
+  saveMistakes(data);
+}
+// 按标题找题库：先看当前题库，再扫已保存的题库列表。找不到返回 null
+function findBankByTitle(title) {
+  if (AppState.currentBank && AppState.currentBank.title === title)
+    return AppState.currentBank;
+  try {
+    var d = localStorage.getItem("quizBanks");
+    if (!d) return null;
+    return (
+      JSON.parse(d).find(function (b) {
+        return b.title === title;
+      }) || null
+    );
+  } catch (e) {
+    return null;
+  }
+}
+// 某题是否已被收藏（按当前题库的 key 查）
+function isStarred(id) {
+  var key = bankKey();
+  if (!key) return false;
+  return bankMistakes(loadMistakes(), key).starred.indexOf(id) !== -1;
+}
+
 // ============ 视图切换 ============
 // 三个视图共用 #app 容器，切换即整体重绘
 function switchView(view) {
@@ -385,6 +450,15 @@ function switchView(view) {
   // 故在没有题库时一律回退首页。
   if (!AppState.currentBank && (view === "quiz" || view === "result"))
     view = "home";
+
+  // 离开「重做错题」会话时把题库换回原题库：临时题库只是错题子集，
+  // 若留在 currentBank 上，首页的「开始刷题」会变成再刷一遍错题，
+  // 「导出题库」也会把这个子集导出去。
+  if (view === "home" && AppState.sourceBankTitle) {
+    var src = findBankByTitle(AppState.sourceBankTitle);
+    AppState.currentBank = src; // 来源题库已被删除时为 null，退回「未选题库」
+    AppState.sourceBankTitle = null;
+  }
 
   AppState.currentView = view;
   var app = document.getElementById("app");
@@ -449,7 +523,14 @@ function renderHomeView() {
       (active ? ' aria-current="true"' : "") +
       ">";
     html += '<span class="bank-name">' + escapeHtml(b.title) + "</span>";
-    html += '<span class="bank-meta">' + bankStats(b) + "</span>";
+    // 错题/收藏数按当前行自己的标题查，不能用 bankKey()（那是全局单值，
+    // 会让每一行都显示同一个题库的计数，且首页不该受 sourceBankTitle 影响）
+    html +=
+      '<span class="bank-meta">' +
+      bankStats(b) +
+      " · " +
+      mistakeStats(b.title) +
+      "</span>";
     html += "</button>";
     html += '<div class="bank-actions">';
     html +=
@@ -544,6 +625,12 @@ function bankStats(b) {
   return parts.join(" · ");
 }
 
+// 错题本摘要文字，追加在首页题库卡的 bankStats 之后
+function mistakeStats(title) {
+  var rec = bankMistakes(loadMistakes(), title);
+  return "错题 " + rec.wrong.length + " · 收藏 " + rec.starred.length;
+}
+
 // 选择刷题模式（"instant" 即时 / "batch" 考试）
 function selectMode(mode) {
   AppState.mode = mode;
@@ -559,6 +646,9 @@ function loadBank(title) {
     });
     if (found) {
       AppState.currentBank = found;
+      // 只在命中时复位：标题没找到（例如重做会话里的临时标题）时保留来源信息，
+      // 否则错题会记到临时题库名下
+      AppState.sourceBankTitle = null;
       switchView("home");
     }
   } catch (e) {}
@@ -592,6 +682,9 @@ function deleteBank(title) {
       ),
     );
   } catch (e) {}
+  // 一并清掉该题库的错题与收藏：题库没了就再也访问不到这些记录，留着只会在
+  // localStorage 里堆积，且同名题库重新导入时会串上（见 clearMistakesFor）
+  clearMistakesFor(title);
   if (AppState.currentBank && AppState.currentBank.title === title)
     AppState.currentBank = null;
   showToast("已删除");
@@ -615,10 +708,20 @@ function importBank() {
           showToast("题库中没有找到题目");
           return;
         }
+        // 覆盖同名题库时一并清掉旧的错题与收藏：新版本的题号可能整体错位，
+        // 旧记录会挂到另一道题上，重做错题时尤其明显
+        var overwritten = !!findBankByTitle(bank.title);
+        if (overwritten) clearMistakesFor(bank.title);
         AppState.currentBank = bank;
+        AppState.sourceBankTitle = null;
         saveBanks();
         showToast(
-          "导入成功：" + bank.title + "（" + bank.questions.length + " 题）",
+          "导入成功：" +
+            bank.title +
+            "（" +
+            bank.questions.length +
+            " 题）" +
+            (overwritten ? "，旧错题记录已清空" : ""),
         );
         switchView("home");
       } catch (err) {
@@ -896,6 +999,8 @@ function renderQuestion(idx) {
     userAns = AppState.userAnswers[idx];
   var isRevealed = AppState.revealed[idx],
     isInstant = AppState.mode === "instant";
+  var starred = isStarred(q.id);
+  var starLabel = starred ? "取消收藏" : "收藏本题";
   var html =
     '<div class="question-card"><div class="question-head"><span class="question-type-tag ' +
     q.type +
@@ -903,7 +1008,22 @@ function renderQuestion(idx) {
     q.id +
     " · " +
     (TYPE_CN[q.type] || q.type) +
-    '</span></div><div class="question-stem">' +
+    "</span>" +
+    // 收藏按钮：点击只就地更新这一个按钮（见 toggleStar），不重渲染本卡——
+    // 重渲染会重建下方输入框，把多空题/编程题里还没点「确认」的内容清掉
+    '<button class="icon-btn star-btn' +
+    (starred ? " starred" : "") +
+    '" type="button" data-star-id="' +
+    escapeAttr(q.id) +
+    '" aria-pressed="' +
+    starred +
+    '" aria-label="' +
+    starLabel +
+    '" title="' +
+    starLabel +
+    '" onclick="toggleStar(this)">' +
+    (starred ? "★" : "☆") +
+    '</button></div><div class="question-stem">' +
     renderMd(q.stem) +
     "</div>";
   if (q.type === "truefalse") html += renderTrueFalse(q, userAns, isRevealed);
@@ -1348,6 +1468,26 @@ function toggleSidebar() {
   var btn = sb.querySelector(".sidebar-toggle");
   if (btn) btn.setAttribute("aria-expanded", String(!collapsed));
 }
+// 收藏 / 取消收藏当前题。先落盘（localStorage 是唯一真源，renderQuestion
+// 每次渲染都从它现读），再就地更新这一个按钮，避免整页重渲染清空作答输入框
+function toggleStar(btn) {
+  var key = bankKey();
+  if (!key) return;
+  var id = btn.getAttribute("data-star-id");
+  var data = loadMistakes();
+  var rec = bankMistakes(data, key);
+  var pos = rec.starred.indexOf(id);
+  if (pos === -1) rec.starred.push(id);
+  else rec.starred.splice(pos, 1);
+  saveMistakes(data);
+  var on = pos === -1;
+  var label = on ? "取消收藏" : "收藏本题";
+  btn.textContent = on ? "★" : "☆";
+  btn.classList.toggle("starred", on);
+  btn.setAttribute("aria-pressed", String(on));
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+}
 // 考试模式交卷：有未答题时先确认，然后停止计时并进入结果页
 function submitBatch() {
   saveCurrentFill();
@@ -1457,8 +1597,48 @@ function checkAnswer(q, userAns) {
 }
 
 // ============ 结果视图 ============
+/**
+ * 按本次作答重算错题本，整体覆盖该题库的 wrong 列表。在结果页渲染时调用。
+ *
+ * 幂等：重复渲染结果页写入的内容完全相同，不产生副作用。
+ * 清空语义：某题只要本次**答对了**，就会从错题本消失——重做错题时全部答对，
+ *           错题本自然就清空了。
+ * 判据是「本次是否真正作答过」而非「是否出现在本次题库里」：未作答的题保留其
+ * 原有错题状态不动。这样既不会因为考试模式交白卷把整本题库灌进错题本
+ * （checkAnswer 对空答案恒为 false），也不会在重刷时漏答某题就把它误清掉。
+ * 编程题是自评题型，checkAnswer 对它做精确字符串匹配几乎必判错，不计入。
+ */
+function recordMistakes() {
+  var key = bankKey();
+  if (!key) return;
+  var data = loadMistakes();
+  var rec = bankMistakes(data, key);
+  var answeredIds = {};
+  var wrongIds = [];
+  AppState.currentBank.questions.forEach(function (q, i) {
+    var ua = AppState.userAnswers[i];
+    if (!ua) return; // 未作答：不动它在错题本里的原有状态
+    answeredIds[q.id] = true;
+    if (q.type !== "programming" && !checkAnswer(q, ua)) wrongIds.push(q.id);
+  });
+  // 只替换 wrong 字段，starred 原样保留——整个 entry 重建会把收藏一起清掉。
+  // kept 保留本次没作答的题（含重做错题时没被带进来的题）的旧记录，
+  // 再拼上本次答错的题，即得新的错题列表
+  var kept = rec.wrong.filter(function (id) {
+    return !answeredIds[id];
+  });
+  rec.wrong = kept.concat(wrongIds);
+  saveMistakes(data);
+}
+
 // 结果页：得分总览 + 答题回顾列表（可按对/错/未答筛选）
 function renderResultView() {
+  // 先归集错题本；它与下面的得分统计互不依赖，但「重做错题」按钮上的 N
+  // 必须用归集后的结果，故放在最前
+  recordMistakes();
+  var mistakeCount = bankKey()
+    ? bankMistakes(loadMistakes(), bankKey()).wrong.length
+    : 0;
   var app = document.getElementById("app"),
     bank = AppState.currentBank,
     total = bank.questions.length;
@@ -1527,7 +1707,15 @@ function renderResultView() {
     "</b><small>用时</small></div>";
   html += "</div>";
   html +=
-    '<div class="result-actions"><button class="btn btn-primary" type="button" onclick="retryQuiz()">🔄 重新答题</button><button class="btn" type="button" onclick="switchView(\'home\')">🏠 返回首页</button></div></div>';
+    '<div class="result-actions"><button class="btn btn-primary" type="button" onclick="retryQuiz()">🔄 重新答题</button>';
+  // 没有错题时不渲染入口，故重做全部答对后此按钮会自行消失
+  if (mistakeCount > 0)
+    html +=
+      '<button class="btn" type="button" onclick="startMistakeQuiz()">🎯 重做错题（' +
+      mistakeCount +
+      "）</button>";
+  html +=
+    '<button class="btn" type="button" onclick="switchView(\'home\')">🏠 返回首页</button></div></div>';
 
   // 回顾列表：卡片先全部渲染，再由筛选按钮/脚本控制显隐
   var revFilter = AppState.reviewFilter || "all";
@@ -1607,6 +1795,43 @@ function toggleReview(btn) {
   btn.setAttribute("aria-expanded", String(open));
   if (open) highlightCode(d);
 }
+/**
+ * 重做错题：按错题本里存的 q.id 从来源题库取出题目，构造一个临时题库对象后
+ * 走现有的 startQuiz 流程。
+ *
+ * 临时题库不调用 saveBanks()（该函数只在 importBank 里被调用），所以它不会
+ * 出现在首页题库列表里，刷新即消失；错题与收藏仍记在来源题库名下（见 bankKey）。
+ */
+function startMistakeQuiz() {
+  var key = bankKey();
+  if (!key) return;
+  var src = findBankByTitle(key);
+  if (!src) {
+    showToast("原题库已被删除，无法重做错题");
+    return;
+  }
+  var ids = bankMistakes(loadMistakes(), key).wrong;
+  var seen = {};
+  var questions = ids
+    .map(function (id) {
+      // 题库被重新导入后旧题号可能已失效（取不到就跳过）；
+      // parseBank 不校验重复题号，故按 id 去重，避免同一题出现两次
+      if (seen[id]) return null;
+      seen[id] = true;
+      return src.questions.find(function (q) {
+        return q.id === id;
+      });
+    })
+    .filter(Boolean);
+  if (!questions.length) {
+    showToast("错题本里没有可重做的题目");
+    return;
+  }
+  AppState.currentBank = { title: "错题重做 · " + key, questions: questions };
+  AppState.sourceBankTitle = key;
+  startQuiz();
+}
+
 // 重做当前题库：重置进度并重新计时
 function retryQuiz() {
   if (!AppState.currentBank) return;
