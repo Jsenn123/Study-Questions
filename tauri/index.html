@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 让浏览器/系统按当前主题渲染原生控件（滚动条、输入框等） -->
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f3efe6" />
+    <title>Study Questions · 纸面学习台</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <!-- 代码高亮主题：两套样式表按 data-theme 切换 disabled（见 src/app.ts 的 applyTheme） -->
+    <link rel="stylesheet" href="/lib/highlightjs/github.min.css" id="hljs-light-theme" />
+    <link rel="stylesheet" href="/lib/highlightjs/github-dark.min.css" id="hljs-dark-theme" disabled />
+    <!-- 应用样式由 src/main.ts 引入，Vite 会打包进 dist/assets -->
+  </head>
+  <body>
+    <!-- 自定义标题栏：Tauri 中通过 data-tauri-drag-region 拖动，右侧由页面绘制窗口按钮；
+         在普通浏览器里打开时只显示为一条普通导航栏（窗口按钮由 CSS 隐藏）。 -->
+    <header class="titlebar" data-tauri-drag-region>
+      <button class="titlebar-brand" type="button" data-action="home" aria-label="Study Questions，返回题库首页">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+          <line x1="8" y1="7" x2="16" y2="7" />
+          <line x1="8" y1="11" x2="14" y2="11" />
+        </svg>
+        <span>Study Questions</span>
+      </button>
+
+      <!-- 当前所在题库，由 src/app.ts 的 switchView 写入 -->
+      <span class="titlebar-context" id="titlebar-context" data-tauri-drag-region></span>
+
+      <div class="titlebar-actions" data-tauri-drag-region>
+        <button
+          class="icon-btn"
+          type="button"
+          id="theme-toggle"
+          data-action="toggle-theme"
+          aria-label="切换深色 / 浅色主题"
+          title="切换主题"
+        >
+          <span id="theme-icon" aria-hidden="true">&#127769;</span>
+        </button>
+
+        <!-- Tauri 窗口控制按钮：普通浏览器中由 CSS 隐藏，Tauri 中经 core:window 权限调用 -->
+        <div class="window-controls" id="window-controls" aria-label="窗口控制">
+          <button
+            class="window-control win-minimize"
+            type="button"
+            data-action="window-minimize"
+            aria-label="最小化"
+            title="最小化"
+          >
+            <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" /></svg>
+          </button>
+          <button
+            class="window-control win-maximize"
+            type="button"
+            data-action="window-toggle-maximize"
+            aria-label="最大化或还原"
+            title="最大化"
+          >
+            <svg class="glyph-maximize" viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="9" height="9" rx="0.8" />
+            </svg>
+            <svg class="glyph-restore" viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="0.6" y="2.6" width="6.8" height="6.8" rx="0.8" />
+              <path d="M2.8 2.6V0.6h6.6v6.6h-2" />
+            </svg>
+          </button>
+          <button
+            class="window-control win-close"
+            type="button"
+            data-action="window-close"
+            aria-label="关闭"
+            title="关闭"
+          >
+            <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9" /></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 首页 / 答题 / 结果三个视图均由 src/app.ts 动态渲染 -->
+    <main id="app" tabindex="-1"></main>
+
+    <!-- 提示浮层：role=status + aria-live 让读屏软件播报导入/导出等操作结果 -->
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div id="sr-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- highlight.js 核心 + 各语言语法包（本地文件，位于 public/lib/highlightjs） -->
+    <script src="/lib/highlightjs/highlight.min.js"></script>
+    <script src="/lib/highlightjs/java.min.js"></script>
+    <script src="/lib/highlightjs/python.min.js"></script>
+    <script src="/lib/highlightjs/javascript.min.js"></script>
+    <script src="/lib/highlightjs/cpp.min.js"></script>
+    <script src="/lib/highlightjs/go.min.js"></script>
+    <script src="/lib/highlightjs/rust.min.js"></script>
+    <script src="/lib/highlightjs/c.min.js"></script>
+    <script src="/lib/highlightjs/csharp.min.js"></script>
+    <script src="/lib/highlightjs/sql.min.js"></script>
+    <script src="/lib/highlightjs/typescript.min.js"></script>
+    <script src="/lib/highlightjs/php.min.js"></script>
+    <script src="/lib/highlightjs/ruby.min.js"></script>
+    <script src="/lib/highlightjs/swift.min.js"></script>
+    <script src="/lib/highlightjs/kotlin.min.js"></script>
+    <script src="/lib/highlightjs/scala.min.js"></script>
+    <script src="/lib/highlightjs/r.min.js"></script>
+    <script src="/lib/highlightjs/bash.min.js"></script>
+    <script src="/lib/highlightjs/css.min.js"></script>
+    <script src="/lib/highlightjs/json.min.js"></script>
+    <script src="/lib/highlightjs/xml.min.js"></script>
+    <script src="/lib/highlightjs/yaml.min.js"></script>
+    <script src="/lib/highlightjs/markdown.min.js"></script>
+
+    <!-- TypeScript 应用入口（ES module，Vite 打包） -->
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

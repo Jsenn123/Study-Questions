@@ -1,10 +1,20 @@
-# === Claude  ===
-.claude/
-
-# === node_modules ===
+# 依赖与构建缓存
 node_modules/
-
-# === 构建产物 ===
-# 注意：build/ 不能忽略，那里放的是 installer.nsh 这类打包源文件
 dist/
+tauri/src-tauri/target/
+tauri/src-tauri/gen/schemas/
+*.local
 
+# 本地工具链与个人数据
+.toolchains/
+.dsh-meow/
+.planning/
+release/
+docs/
+
+# 编辑器与系统临时文件
+.idea/
+.openidea/
+.vscode/
+.DS_Store
+Thumbs.db

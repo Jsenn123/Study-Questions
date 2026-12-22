@@ -1,137 +1,65 @@
-# 📝 在线刷题
+# Study Questions · 在线刷题
 
-一个纯前端刷题工具，用 Markdown 管理题库，支持多种题型和两种刷题模式。
+本地优先的 Markdown 题库工作台，使用 **TypeScript + Vite + Rust / Tauri 2**。题库、草稿、学习记录都存在本机，无需账号或联网服务。当前代码库只维护 Tauri 主线。
 
-## ✨ 功能
+## Windows 安装包
 
-- **两种刷题模式**：即时模式（每题即时反馈） / 考试模式（全部提交后统一查看）
-- **七种题型**：单选、多选、判断、填空、代码选择、代码填空、编程
-- **代码编程题**：大代码编辑区，支持对照参考解答
-- **Markdown 题库**：导入导出 `.md` 文件，人机皆可读写
-- **多空填空题**：支持多空、乱序、备选答案
-- **22 种语言代码高亮**：Java、Python、C/C++、Go、Rust、SQL 等
-- **桌面端双栏工作台**：答题页左侧为进度 / 题型筛选 / 题号导航，右侧为题目区，宽窗口下不浪费横向空间
-- **暗色主题**：亮色/暗色一键切换，跟随系统原生控件配色
-- **题型筛选**：按题型过滤题目导航
-- **数据本地存储**：题库保存在浏览器 localStorage 中
-- **完全离线**：所有资源本地化，无需网络
-- **自定义窗口标题栏**（Electron）：自绘标题栏 + 系统原生窗口按钮，窗口尺寸与位置自动记忆
+最终构建位于 [`release/`](release/)：
 
-## 🚀 快速开始
+| 文件 | 用途 |
+| --- | --- |
+| [`在线刷题_1.0.2_x64-setup.exe`](release/在线刷题_1.0.2_x64-setup.exe) | NSIS 安装包，当前用户安装，推荐 |
+| [`在线刷题_1.0.2_x64_zh-CN.msi`](release/在线刷题_1.0.2_x64_zh-CN.msi) | MSI 安装包，适合以系统安装服务部署 |
+| [`一键安装.cmd`](release/一键安装.cmd) | 为安装器指定独立临时目录后启动 NSIS 安装包 |
 
-直接用浏览器打开 `index.html` 即可使用；也可以用 Electron 桌面应用方式运行：
+安装包由 `1.0.2` 源码实际编译，版本号 `1.0.2`。两种安装包都内置 WebView2 离线安装器，新电脑安装时无需额外下载运行时。[`release/SHA256SUMS.txt`](release/SHA256SUMS.txt) 记录完整性校验值。`release/` 是本地交付目录，不进入源码版本控制。
 
-```bash
-npm install
-npm start
+## 功能
+
+- 七种题型：单选、多选、判断、有序或乱序填空、代码选择、代码填空、编程自评。
+- 即时反馈与整轮交卷，结果页、可复现专项训练、错题卷导出与 1 / 3 / 7 / 14 天复习调度。
+- 活动草稿、上一轮草稿、稳定题目身份、版本化完整备份、损坏锁定、回收站与历史恢复。
+- 导入预览、Markdown 结构化编辑、行号与软换行、可撤销的代码作答编辑器。
+- 左侧答题卡区分答对、答错与中性回顾状态；设置内提供项目介绍、版本和 GitHub 地址的「关于」弹层。
+- 720 题夹具下的局部 DOM 刷新、分页折叠结果与按需语法着色；亮暗主题和键盘操作。
+
+## 开发
+
+要求 Node.js ≥ 20、Rust ≥ 1.77.2（MSVC）、WebView2；端到端脚本另需 Python 3、Playwright 和本机 Chrome 或 Edge。
+
+```powershell
+cd tauri
+npm ci
+npm run tauri dev
+npm run typecheck
+npm run build
+npm test
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run tauri build
 ```
 
-1. 点击「📥 导入题库」选择 `md/sample.md` 先试一下（或选择你自己的 `.md` 题库文件，格式见 [md/FORMAT.md](md/FORMAT.md)）
-2. 选择刷题模式（即时 / 考试）
-3. 开始刷题
+完整功能口径、代码地图、存档恢复规则与回归命令见 [Tauri 开发手册](tauri/README.md)。各版本修复见 [更新日志](CHANGELOG.md)；优化过程、实测结果和尚未验证的边界见 [方案与验收记录](docs/OPTIMIZATION.md)。
 
-## 📁 目录结构
+## 代码库结构
 
-```
-题库/
-├── index.html          # 入口页面
-├── css/
-│   └── style.css       # 样式（亮暗主题）
-├── JS/
-│   └── app.js          # 核心逻辑（解析器+渲染+存储）
-├── lib/
-│   └── highlightjs/    # 代码高亮（22种语言）
+```text
+Study-Questions/
+├── README.md                  项目入口
+├── CHANGELOG.md               版本更新日志
+├── release/                   Windows 最终安装包与校验值
+├── docs/OPTIMIZATION.md       优化方案、实测与清理记录
 ├── md/
-│   ├── FORMAT.md       # 题库格式规范
-│   └── sample.md       # 示例题库（覆盖全部 7 种题型）
-├── assets/
-│   ├── icon.svg        # 应用图标源文件（与标题栏品牌图标同一图形）
-│   └── icon.png        # 应用图标位图，由 `npm run icon` 从上面的 SVG 生成
-├── scripts/
-│   └── build-icon.js   # SVG → PNG 的图标生成脚本
-├── main.js             # Electron 主进程入口（窗口创建、尺寸记忆、主题 IPC）
-├── preload.js          # 预加载脚本（仅暴露窗口按钮配色接口）
-├── package.json        # 依赖与启动脚本
-└── README.md           # 自述文件
+│   ├── FORMAT.md              Markdown 题库格式
+│   ├── sample.md              七种题型示例
+│   └── 软件测试题库.md         本地题库，保留
+└── tauri/
+    ├── src/                   TypeScript 前端领域与界面
+    ├── public/                离线图标与 highlight.js 语言包
+    ├── tests/                 Vitest 单元与视图回归
+    ├── e2e/                   真实 Chromium 冒烟与性能夹具
+    ├── src-tauri/             Rust 桌面壳、存档与打包配置
+    ├── package.json           唯一 npm 脚本与依赖入口
+    └── README.md              Tauri 开发手册
 ```
 
-界面同时适配两种运行方式：直接用浏览器打开时，顶部是普通的导航条；用 Electron 运行时，
-同一条导航条即窗口标题栏（可拖动、右上角保留系统的最小化 / 最大化 / 关闭按钮）。
-两者的差异由 `main.js`、`preload.js` 与 CSS 的 `.is-electron` 规则处理，页面逻辑完全相同。
-
-> 题面 Markdown 由 `JS/app.js` 自带的轻量 `renderMd` 渲染，不依赖第三方 Markdown 库。
-
-## 🖥 桌面版（Electron）
-
-```bash
-npm install
-npm start
-```
-
-- **标题栏**：无边框窗口 + 系统原生窗口按钮覆盖，标题栏由页面自绘，随主题切换配色
-- **窗口记忆**：尺寸与位置保存在系统用户数据目录（`userData/win-state.json`），下次启动自动恢复
-- **图标**：`assets/icon.svg` 是源文件，改完后运行 `npm run icon` 重新生成 `assets/icon.png`
-- **快捷键**：`F12` 或 `Ctrl+Shift+I` 打开开发者工具
-- 无窗口菜单；题库仍存放在 localStorage 中，与浏览器版互相独立
-
-## 📋 支持的题型
-
-| 题型 | 标签 | 说明 |
-|------|------|------|
-| 单选题 | `[单选]` | 四选一 |
-| 多选题 | `[多选]` | 多选，即时模式需点确认 |
-| 判断题 | `[判断]` | 正确/错误 |
-| 填空题 | `[填空]` | 支持多空（`___`）、乱序（`\|\|`）、备选答案（`/`） |
-| 代码选择题 | `[代码选择]` | 含代码片段的单选题 |
-| 代码填空题 | `[代码填空]` | 代码中留空（`____`），用户填写 |
-| 编程题 | `[编程]` | 编写完整代码，对照参考解答 |
-
-## 📝 题库 Markdown 格式
-
-```markdown
-# 题库名称
-
-## Q1 [单选]
-题目内容（支持 **Markdown** 和 `代码`）
-
-A. 选项A
-B. 选项B
-C. 选项C
-D. 选项D
-
-**答案：** B
-
-**解析：**
-解析内容...
-
----
-```
-
-详细格式规范见 [md/FORMAT.md](md/FORMAT.md)。
-
-## 🔤 代码高亮语言
-
-`bash` `c` `cpp` `csharp` `css` `go` `java` `javascript` `json` `kotlin` `markdown` `php` `python` `r` `ruby` `rust` `scala` `sql` `swift` `typescript` `xml` `yaml`
-
-在题目中指定语言即可自动高亮：
-
-````markdown
-```go
-func main() {
-    fmt.Println("Hello")
-}
-```
-````
-
-## 💡 使用技巧
-
-| 场景 | 推荐模式 |
-|------|---------|
-| 日常练习/学习 | 即时模式 |
-| 模拟考试/自测 | 考试模式 |
-| 面试准备 | 即时模式 + 编程题 |
-| 课堂测验 | 考试模式 |
-
-- 题库保存在浏览器中，清除缓存前不会丢失
-- 导出题库可备份到本地 `.md` 文件
-- `Ctrl+Shift+R` 强制刷新可加载最新代码
+旧版 Electron 源码、依赖、构建产物及混用的包管理文件已退役。Git 历史保留原始提交用于回滚，不再包含于当前工作树或构建链路。
