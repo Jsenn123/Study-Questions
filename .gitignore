@@ -1,8 +1,8 @@
 # 依赖与构建缓存
 node_modules/
 dist/
-tauri/src-tauri/target/
-tauri/src-tauri/gen/schemas/
+src-tauri/target/
+src-tauri/gen/schemas/
 *.local
 
 # 本地工具链与个人数据
