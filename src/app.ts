@@ -1,7 +1,7 @@
 /** 学习工作台：版本化数据、可恢复草稿、自适应复习、记录与备份。 */
 import {
   activeBanks, activeQuestions, answerObjective, assessCompletionRecord, checkpointDraft, clearBankVersions, clearHistory,
-  clearUndoDraft, cloneVault, createEmptyAnswer, deleteBankVersion, deleteHistoryRecord, discardDraft,
+  clearUndoDraft, cloneVault, createEmptyAnswer, deleteBankVersion, deleteHistoryRecord, deleteHistoryRecords, discardDraft,
   elapsedMs, exportReviewPaper, findBank, fingerprintQuestion, finishDraft, newId, orderForDraft, purgeBank,
   parseBankForVault, previewImport, recordObjectiveResult, recordProgrammingAssessment,
   restoreBank, restoreUndoDraft, selectTrainingQuestions, startDraft, studyMs,
@@ -64,6 +64,16 @@ interface ConfirmState {
 
 const esc = escapeHtml;
 const attr = escapeAttr;
+type ActionGlyph = "trash" | "dismiss" | "history" | "manage";
+function actionGlyph(kind: ActionGlyph): string {
+  const shapes: Record<ActionGlyph, string> = {
+    trash: '<path d="M3.75 5.75h12.5"/><path d="M7.25 5.75V4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1v1.25"/><path d="m5.25 5.75.7 8.58a1.75 1.75 0 0 0 1.74 1.62h4.62a1.75 1.75 0 0 0 1.74-1.62l.7-8.58"/><path d="M8.25 8.75v3.75M11.75 8.75v3.75"/>',
+    dismiss: '<circle cx="10" cy="10" r="6.5"/><path d="m7.75 7.75 4.5 4.5m0-4.5-4.5 4.5"/>',
+    history: '<path d="M4.25 10a5.75 5.75 0 1 0 1.62-4L4.25 7.5"/><path d="M4.25 3.75V7.5h3.75"/><path d="M10 6.8v3.55l2.25 1.3"/>',
+    manage: '<path d="M3.25 5.5h2l1.1 1.1 2.1-2.1M3.25 10h2l1.1 1.1 2.1-2.1M3.25 14.5h2l1.1 1.1 2.1-2.1"/><path d="M10.5 5.5h6.25M10.5 10h6.25M10.5 14.5h6.25"/>',
+  };
+  return `<svg class="btn-glyph" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shapes[kind]}</svg>`;
+}
 function formatDuration(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -101,11 +111,14 @@ export function createApp() {
   let lastRecordId: string | null = null;
   let reviewPage = 0;
   let historyPage = 0;
+  let historyManaging = false;
+  const selectedHistoryIds = new Set<string>();
   let resultPage = 0;
   let lastRenderedView: View | null = null;
   let lastRenderedRecordId: string | null = null;
   let pendingFocusSelector: string | null = null;
   const expandedResults = new Set<string>();
+  const HISTORY_PAGE_SIZE = 10;
   const RESULT_PAGE_SIZE = 6;
   const NAV_WINDOW = 21;
   let saveStatus: SaveStatus = "saved";
@@ -253,6 +266,10 @@ export function createApp() {
   }
   function setView(next: View) {
     if (view === "study") checkpointCurrent();
+    if (next !== "history" || view !== "history") {
+      historyManaging = false;
+      selectedHistoryIds.clear();
+    }
     view = next;
     closeDialog();
     render();
@@ -398,10 +415,10 @@ export function createApp() {
   function openVersions(bank: StoredBank) {
     const versions = [...(vault.versions[bank.uid] ?? [])].reverse();
     const html = versions.length === 0 ? "<p>还没有历史版本。导入替换、编辑题库或删除前会自动保留，最多 12 份。</p>" :
-      `<div class="versions-toolbar"><span>共 ${versions.length} 个历史版本，恢复前会先备份当前内容。</span><button class="btn btn-sm btn-danger" data-action="clear-versions" data-bank="${attr(bank.uid)}">清空全部版本</button></div>` +
+      `<div class="versions-toolbar"><span>共 ${versions.length} 个历史版本，恢复前会先备份当前内容。</span><button class="btn btn-sm btn-danger" data-action="clear-versions" data-bank="${attr(bank.uid)}">${actionGlyph("trash")}清空全部版本</button></div>` +
       versions.map((v) => {
         const originalIndex = (vault.versions[bank.uid] ?? []).indexOf(v);
-        return `<div class="list-row"><div><strong>${esc(v.reason)}</strong><small>${esc(stamp(v.savedAt))} · ${v.bank.questions.length} 题</small></div><div class="row-actions"><button class="btn btn-sm" data-action="restore-version" data-bank="${attr(bank.uid)}" data-index="${originalIndex}">恢复此版本</button><button class="btn btn-sm btn-danger" data-action="delete-version" data-bank="${attr(bank.uid)}" data-index="${originalIndex}" aria-label="删除 ${esc(stamp(v.savedAt))} 的版本">删除此版本</button></div></div>`;
+        return `<div class="list-row"><div><strong>${esc(v.reason)}</strong><small>${esc(stamp(v.savedAt))} · ${v.bank.questions.length} 题</small></div><div class="row-actions"><button class="btn btn-sm" data-action="restore-version" data-bank="${attr(bank.uid)}" data-index="${originalIndex}">恢复此版本</button><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="delete-version" data-bank="${attr(bank.uid)}" data-index="${originalIndex}" title="删除此版本" aria-label="删除 ${esc(stamp(v.savedAt))} 的版本">${actionGlyph("trash")}</button></div></div>`;
       }).join("");
     confirm = {
       title: `版本历史 · ${bank.title}`, confirmLabel: "关闭", html,
@@ -530,7 +547,7 @@ export function createApp() {
     html += `<div class="bank-grid">${banks.map(bankCard).join("")}</div>`;
     const trashed = vault.banks.filter((b) => b.deletedAt !== undefined);
     if (trashed.length) {
-      html += `<details class="trash-section"><summary>回收站 · ${trashed.length} 个题库</summary>${trashed.map((b) => `<div class="list-row"><div><strong>${esc(b.title)}</strong><small>${activeQuestions(b).length} 题 · 删除于 ${esc(stamp(b.deletedAt!))}</small></div><div class="trash-actions"><button class="btn btn-sm btn-primary" type="button" data-action="restore-bank" data-bank="${attr(b.uid)}">恢复</button><button class="btn btn-sm btn-danger" type="button" data-action="purge-bank" data-bank="${attr(b.uid)}">彻底删除</button></div></div>`).join("")}</details>`;
+      html += `<details class="trash-section"><summary>回收站 · ${trashed.length} 个题库</summary>${trashed.map((b) => `<div class="list-row"><div><strong>${esc(b.title)}</strong><small>${activeQuestions(b).length} 题 · 删除于 ${esc(stamp(b.deletedAt!))}</small></div><div class="trash-actions"><button class="btn btn-sm btn-primary" type="button" data-action="restore-bank" data-bank="${attr(b.uid)}">恢复</button><button class="btn btn-sm btn-danger" type="button" data-action="purge-bank" data-bank="${attr(b.uid)}">${actionGlyph("trash")}彻底删除</button></div></div>`).join("")}</details>`;
     }
     return html;
   }
@@ -545,7 +562,7 @@ export function createApp() {
     const selectedMode = vault.preferences.savedQuizMode as QuizMode;
     const modePicker = `<div class="quiz-mode-picker" role="group" aria-label="${draft ? "新一轮答题模式" : "答题模式"}"><span class="quiz-mode-label" aria-hidden="true">${draft ? "新一轮模式" : "答题模式"}</span><div class="quiz-mode-options">${(["instant", "batch"] as QuizMode[]).map((mode) => `<button class="quiz-mode-option${selectedMode === mode ? " active" : ""}" type="button" data-action="set-quiz-mode" data-mode="${mode}" aria-pressed="${selectedMode === mode}">${MODE_CN[mode]}</button>`).join("")}</div></div>`;
     return `<article class="bank-card">
-      <div class="bank-card-top"><span class="bank-index">${esc((bank.metadata?.version ? `v${bank.metadata.version}` : "LIBRARY"))}</span><div class="card-menu"><button class="icon-btn" type="button" data-action="versions-bank" data-bank="${attr(bank.uid)}" title="版本历史" aria-label="版本历史">◷</button><button class="icon-btn" type="button" data-action="delete-bank" data-bank="${attr(bank.uid)}" title="移入回收站" aria-label="移入回收站">⌫</button></div></div>
+      <div class="bank-card-top"><span class="bank-index">${esc((bank.metadata?.version ? `v${bank.metadata.version}` : "LIBRARY"))}</span><div class="card-menu"><button class="icon-btn" type="button" data-action="versions-bank" data-bank="${attr(bank.uid)}" title="版本历史" aria-label="版本历史">${actionGlyph("history")}</button><button class="icon-btn danger-icon-btn" type="button" data-action="delete-bank" data-bank="${attr(bank.uid)}" title="移入回收站" aria-label="移入回收站">${actionGlyph("trash")}</button></div></div>
       <h3>${esc(bank.title)}</h3>${bank.metadata?.description ? `<p class="bank-desc">${esc(bank.metadata.description)}</p>` : ""}
       <div class="meta-tags">${(bank.metadata?.tags ?? []).map((t) => `<span>#${esc(t)}</span>`).join("")}</div>
       <div class="skill-bar" aria-label="掌握进度 ${pct}%"><i style="width:${pct}%"></i></div>
@@ -633,7 +650,7 @@ export function createApp() {
         <div class="timer-block"><div class="timer-label"><span>${paused ? "已暂停计时" : "本轮用时"}</span><span class="timer-dot${paused ? "" : " live"}"></span></div><strong id="study-timer">${formatDuration(elapsedMs(draft, now))}</strong><small>有效学习 <span id="study-study-timer">${formatDuration(studyMs(draft, now, foreground()))}</span></small></div>
         <div class="side-progress"><div><span>进度</span><b>${answeredCount} / ${questions.length} 已作答</b></div><div class="skill-bar"><i style="width:${questions.length ? answeredCount / questions.length * 100 : 0}%"></i></div></div>
         <div class="q-navigator">${studyNavigatorHtml(questions, draft)}</div>
-        <div class="side-actions"><button class="btn" data-action="toggle-pause">${paused ? "▶ 继续计时" : "Ⅱ 暂停"}</button><button class="btn btn-primary" data-action="finish-open">交卷 / 结束</button><button class="btn btn-danger" data-action="discard-draft" data-bank="${attr(bank.uid)}">放弃本轮</button></div>
+        <div class="side-actions"><button class="btn" data-action="toggle-pause">${paused ? "▶ 继续计时" : "Ⅱ 暂停"}</button><button class="btn btn-primary" data-action="finish-open">交卷 / 结束</button><button class="btn btn-danger" data-action="discard-draft" data-bank="${attr(bank.uid)}">${actionGlyph("dismiss")}放弃本轮</button></div>
         ${vault.undoDrafts[bank.uid] ? `<div class="undo-draft-actions"><button class="text-back" data-action="restore-undo" data-bank="${attr(bank.uid)}">↶ 恢复上一轮草稿</button><button class="btn btn-sm" data-action="discard-undo" data-bank="${attr(bank.uid)}">清除上一轮</button></div>` : ""}
       </aside>
       <div class="study-main">${studyMainHtml(draft, questions, q, ans, revealed, paused)}</div></section>`;
@@ -712,12 +729,42 @@ export function createApp() {
   }
   function renderHistory(): string {
     const records = [...vault.history].sort((a, b) => b.finishedAt - a.finishedAt);
-    const pageSize = 10; const pages = Math.max(1, Math.ceil(records.length / pageSize)); if (historyPage >= pages) historyPage = pages - 1;
-    const rows = records.slice(historyPage * pageSize, (historyPage + 1) * pageSize);
+    const pages = Math.max(1, Math.ceil(records.length / HISTORY_PAGE_SIZE));
+    if (historyPage >= pages) historyPage = pages - 1;
+    const rows = records.slice(historyPage * HISTORY_PAGE_SIZE, (historyPage + 1) * HISTORY_PAGE_SIZE);
+    const recordIds = new Set(records.map((record) => record.id));
+    for (const id of selectedHistoryIds) if (!recordIds.has(id)) selectedHistoryIds.delete(id);
+    const selectedCount = selectedHistoryIds.size;
+    const pageIds = rows.map((record) => record.id);
+    const selectedOnPage = pageIds.filter((id) => selectedHistoryIds.has(id)).length;
+    const allPageSelected = pageIds.length > 0 && selectedOnPage === pageIds.length;
+    const toolbar = historyManaging
+      ? `<div class="history-toolbar history-toolbar-managing">
+          <div class="history-selection-state"><strong>已选 ${selectedCount} 条</strong><span>删除记录不会清除题目掌握档案</span></div>
+          <div class="history-toolbar-actions">
+            <label class="history-select-all" for="history-select-page"><input class="history-check-input" id="history-select-page" type="checkbox" data-action="toggle-history-page" data-partial="${selectedOnPage > 0 && !allPageSelected}" ${allPageSelected ? "checked" : ""}><span>全选本页</span></label>
+            <button class="btn btn-sm" type="button" data-action="history-manage-done">完成</button>
+            <button class="btn btn-sm btn-danger" type="button" data-action="clear-history">${actionGlyph("trash")}清空全部</button>
+            <button class="btn btn-sm btn-danger" type="button" data-action="delete-selected-records" ${selectedCount === 0 ? "disabled" : ""}>${actionGlyph("trash")}删除所选${selectedCount > 0 ? ` (${selectedCount})` : ""}</button>
+          </div>
+        </div>`
+      : `<div class="history-toolbar history-toolbar-end"><button class="btn btn-sm history-manage-open" type="button" data-action="history-manage-open">${actionGlyph("manage")}管理</button></div>`;
+    const rowHtml = rows.map((r, index) => {
+      const selected = historyManaging && selectedHistoryIds.has(r.id);
+      const selectId = `history-select-${historyPage}-${index}`;
+      const body = `<div><span class="pill">${esc(SOURCE_CN[r.source])}</span><span class="pill">${r.reason === "ended" ? "主动结束" : "完成交卷"}</span><h3>${esc(r.bankTitle)}</h3><small>${esc(stamp(r.finishedAt))} · ${esc(MODE_CN[r.mode])}</small></div><div class="history-score">${historyScoreHtml(r)}<small>专注 ${formatDuration(r.studyMs)}</small></div>`;
+      const main = historyManaging
+        ? `<label class="history-row history-row-selecting" for="${selectId}">${body}</label>`
+        : `<button class="history-row" type="button" data-action="open-record" data-record="${attr(r.id)}">${body}<span class="row-arrow">→</span></button>`;
+      return `<div class="history-entry${r.id === lastRecordId ? " latest" : ""}${historyManaging ? ` is-managing${selected ? " is-selected" : ""}` : ""}">
+        ${historyManaging ? `<input class="history-check-input" id="${selectId}" type="checkbox" data-action="toggle-history-select" data-record="${attr(r.id)}" ${selected ? "checked" : ""} aria-label="选择《${esc(r.bankTitle)}》于 ${esc(stamp(r.finishedAt))} 的记录">` : ""}
+        ${main}
+        ${historyManaging ? `<button class="btn btn-sm btn-danger danger-icon-btn history-delete" type="button" data-action="delete-record" data-record="${attr(r.id)}" title="删除记录" aria-label="删除 ${esc(r.bankTitle)} 于 ${esc(stamp(r.finishedAt))} 的记录">${actionGlyph("trash")}</button>` : ""}
+      </div>`;
+    }).join("");
     return `<section class="page-heading"><div><span class="eyebrow">PRACTICE LOG</span><h1>完成记录</h1><p>回顾每次交卷的结果与逐题作答。</p></div><div class="big-count"><strong>${records.length}</strong><span>份学习记录</span></div></section>
       ${records.length === 0 ? `<section class="empty-panel"><h3>还没有完成记录</h3><button class="btn btn-primary" data-action="nav" data-view="home">选择题库</button></section>` :
-      `<div class="history-toolbar"><span>删除记录不会清除题目掌握档案</span><button class="btn btn-sm btn-danger" type="button" data-action="clear-history">清空完成记录</button></div>
-      <div class="history-list">${rows.map((r) => `<div class="history-entry${r.id === lastRecordId ? " latest" : ""}"><button class="history-row" data-action="open-record" data-record="${attr(r.id)}"><div><span class="pill">${esc(SOURCE_CN[r.source])}</span><span class="pill">${r.reason === "ended" ? "主动结束" : "完成交卷"}</span><h3>${esc(r.bankTitle)}</h3><small>${esc(stamp(r.finishedAt))} · ${esc(MODE_CN[r.mode])}</small></div><div class="history-score">${historyScoreHtml(r)}<small>专注 ${formatDuration(r.studyMs)}</small></div><span class="row-arrow">→</span></button><button class="btn btn-sm btn-danger history-delete" type="button" data-action="delete-record" data-record="${attr(r.id)}" aria-label="删除 ${esc(r.bankTitle)} 于 ${esc(stamp(r.finishedAt))} 的记录">删除</button></div>`).join("")}</div>`}
+      `${toolbar}<div class="history-list">${rowHtml}</div>`}
       ${pages > 1 ? `<div class="pager"><button class="btn btn-sm" data-action="history-page" data-page="${historyPage - 1}" ${historyPage === 0 ? "disabled" : ""}>上一页</button><span>第 ${historyPage + 1} / ${pages} 页</span><button class="btn btn-sm" data-action="history-page" data-page="${historyPage + 1}" ${historyPage >= pages - 1 ? "disabled" : ""}>下一页</button></div>` : ""}`;
   }
 
@@ -812,7 +859,7 @@ export function createApp() {
       <section class="settings-card wide editor-meta"><h2>题库资料</h2><div class="form-grid four"><label>标题<input data-bank-field="title" value="${attr(bank.title)}" maxlength="160"></label><label>来源<input data-bank-field="source" value="${attr(meta.source ?? "")}" placeholder="例如：408 真题 / 课程讲义"></label><label>版本<input data-bank-field="version" value="${attr(meta.version ?? "")}" placeholder="1.0"></label><label>标签<input data-bank-field="tags" value="${attr((meta.tags ?? []).join(", "))}" placeholder="用逗号分隔"></label></div><label class="full-label">描述<textarea data-bank-field="description" rows="2" placeholder="这套题的范围、目标…">${esc(meta.description ?? "")}</textarea></label></section>
       <section class="editor-questions"><div class="section-heading"><h2>题目结构</h2><button class="btn btn-sm" data-action="toggle-source">${editorPreview ? "隐藏 Markdown 预览" : "查看 Markdown 预览"}</button></div>
         ${editorPreview ? `<pre class="source-preview">${esc(serialized)}</pre>` : ""}
-        ${qs.map((q, i) => `<article class="editor-q"><span class="editor-num">${String(i + 1).padStart(2, "0")}</span><div><div class="editor-q-meta"><span class="question-type-tag ${attr(q.type)}">Q${esc(q.id)} · ${esc(TYPE_CN[q.type] || questionTypeMeta(q.type).label)}</span>${q.referenceStatus === "missing" ? `<span class="pill">无参考答案 · 自评</span>` : ""}${q.meta?.difficulty ? `<span class="pill">难度 ${q.meta.difficulty}</span>` : ""}${q.meta?.chapter ? `<span class="pill">${esc(q.meta.chapter)}</span>` : ""}${(q.meta?.tags ?? []).map((t) => `<span class="pill">#${esc(t)}</span>`).join("")}</div><p>${esc(q.stem.replace(/\s+/g, " ").slice(0, 160))}${q.stem.length > 160 ? "…" : ""}</p></div><div class="editor-q-actions"><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="上移">↑</button><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="1" ${i === qs.length - 1 ? "disabled" : ""} aria-label="下移">↓</button><button class="btn btn-sm" data-action="edit-question" data-uid="${attr(q.uid)}">编辑</button><button class="btn btn-sm btn-danger" data-action="delete-question" data-uid="${attr(q.uid)}">删除</button></div></article>`).join("")}</section>`;
+        ${qs.map((q, i) => `<article class="editor-q"><span class="editor-num">${String(i + 1).padStart(2, "0")}</span><div><div class="editor-q-meta"><span class="question-type-tag ${attr(q.type)}">Q${esc(q.id)} · ${esc(TYPE_CN[q.type] || questionTypeMeta(q.type).label)}</span>${q.referenceStatus === "missing" ? `<span class="pill">无参考答案 · 自评</span>` : ""}${q.meta?.difficulty ? `<span class="pill">难度 ${q.meta.difficulty}</span>` : ""}${q.meta?.chapter ? `<span class="pill">${esc(q.meta.chapter)}</span>` : ""}${(q.meta?.tags ?? []).map((t) => `<span class="pill">#${esc(t)}</span>`).join("")}</div><p>${esc(q.stem.replace(/\s+/g, " ").slice(0, 160))}${q.stem.length > 160 ? "…" : ""}</p></div><div class="editor-q-actions"><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="上移">↑</button><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="1" ${i === qs.length - 1 ? "disabled" : ""} aria-label="下移">↓</button><button class="btn btn-sm" data-action="edit-question" data-uid="${attr(q.uid)}">编辑</button><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="delete-question" data-uid="${attr(q.uid)}" title="删除 Q${esc(q.id)}" aria-label="删除 Q${esc(q.id)}">${actionGlyph("trash")}</button></div></article>`).join("")}</section>`;
   }
 
   function renderStandardImportGuide(): string {
@@ -892,7 +939,7 @@ export function createApp() {
       const fields = editing ? `<div class="import-edit-grid"><label>题号<input class="input" data-imp-field="number" value="${attr(c.number)}"></label><label>题型<select class="input" data-imp-field="type">${typeOptions.map((t) => `<option value="${attr(t.id)}"${t.id === c.type ? " selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label><label class="wide">题干<textarea class="textarea" rows="4" data-imp-field="stem">${esc(c.stem)}</textarea></label><label class="wide">选项（每行一个选项，保留 A. / B. 前缀）<textarea class="textarea" rows="4" data-imp-field="choices">${esc(c.choices.join("\n"))}</textarea></label><label class="wide">参考答案<textarea class="textarea" rows="2" data-imp-field="answer">${esc(c.answer)}</textarea></label><label class="wide">解析<textarea class="textarea" rows="3" data-imp-field="explanation">${esc(c.explanation ?? "")}</textarea></label><label>标签（逗号分隔）<input class="input" data-imp-field="tags" value="${attr((c.tags ?? []).join("，"))}"></label><label>章节<input class="input" data-imp-field="chapter" value="${attr(c.chapter ?? "")}"></label><label>难度（1–5，留空不限）<input class="input" type="number" min="1" max="5" data-imp-field="difficulty" value="${attr(c.difficulty === undefined ? "" : String(c.difficulty))}"></label></div><div class="import-candidate-actions"><button class="btn btn-primary btn-sm" data-action="import-save-candidate" data-candidate="${attr(c.id)}">保存修改</button><button class="btn btn-sm" data-action="import-cancel-edit">取消</button></div>` : "";
       return `<article class="import-candidate status-${attr(c.status)}" data-candidate="${attr(c.id)}" id="import-c-${attr(c.id)}"><header class="import-candidate-head"><div><span class="import-order">${String(index + 1).padStart(2, "0")}</span><strong>第 ${esc(c.number || "—")} 题</strong><span class="pill">${esc(questionTypeMeta(c.type).label)}${c.confidence !== undefined && c.confidence < 1 ? ` · 推断 ${Math.round(c.confidence * 100)}%` : ""}</span><span class="pill import-status ${attr(c.status)}">${statusCn}</span>${c.confirmed ? `<span class="pill success">已人工确认</span>` : ""}${c.original && (c.editedFields?.length ?? 0) > 0 ? `<span class="pill">已修订 ${c.editedFields?.length} 项</span>` : ""}${c.answerPresence === "declared_none" ? `<span class="pill warning">已声明无参考答案 · 自评</span>` : ""}${selfType && !candidateRubric(c) ? `<span class="pill">自评题</span>` : ""}${rubric ? `<span class="pill">评分要点 ${rubric.length} 项</span>` : ""}${parts.length ? `<span class="pill">${parts.length} 个作答部分</span>` : ""}</div><label class="import-ignore"><input type="checkbox" data-import-ignore="${attr(c.id)}"${c.status === "ignored" ? " checked" : ""}> 忽略此条</label></header>${c.material ? `<div class="import-material">${esc(c.material)}</div>` : ""}<div class="import-stem">${esc(c.stem)}</div>${c.choices.length && !editing ? `<ol class="import-choices">${c.choices.map((ch) => `<li>${esc(ch)}</li>`).join("")}</ol>` : ""}${!editing && (c.parts?.length ?? 0) > 0 ? `<div class="import-parts">${c.parts!.map((p) => `<p><b>${esc(p.id)}</b> ${esc(p.prompt)} <small>${p.points ?? "—"} 分</small></p>`).join("")}</div>` : ""}${!editing ? `<div class="import-answer"><span class="eyebrow">参考答案</span><p>${c.answer.trim() ? esc(c.answer) : `<span class="muted">${c.answerPresence === "declared_none" ? "已由人工声明：本题没有参考答案" : "尚未找到参考答案"}</span>`}</p>${c.explanation ? `<p class="muted">${esc(c.explanation)}</p>` : ""}</div>` : ""}${errorsHtml ? `<ul class="import-issues">${errorsHtml}</ul>` : ""}<details class="import-evidence"><summary>原文证据与来源${evidence ? ` · 第 ${evidence.lineStart ?? "?"} 行` : ""}</summary><pre>${esc(evidenceText(evidence) || "（此候选无原文片段）")}</pre>${answerEvidence ? `<pre>答案片段：${esc(evidenceText(answerEvidence))}</pre>` : ""}</details>${fields}${editing ? "" : `<div class="import-candidate-actions">${c.status !== "ignored" ? `<button class="btn btn-sm" data-action="import-edit-candidate" data-candidate="${attr(c.id)}">校对 / 修改</button>` : ""}${c.status !== "ignored" && !c.confirmed ? `<button class="btn btn-sm" data-action="import-confirm-candidate" data-candidate="${attr(c.id)}">确认题型与字段</button>` : ""}${c.status !== "ignored" && selfType && c.answerPresence !== "declared_none" && !c.answer.trim() ? `<button class="btn btn-sm" data-action="import-mark-no-reference" data-candidate="${attr(c.id)}">声明本题无参考答案</button>` : ""}${c.status !== "ignored" && c.answerPresence === "declared_none" ? `<button class="btn btn-sm" data-action="import-clear-no-reference" data-candidate="${attr(c.id)}">撤销无参考答案声明</button>` : ""}</div>`}</article>`;
     }).join("") : `<section class="empty-panel"><h3>还没有识别到题目</h3><p>添加题目资料后，识别结果会显示在这里。</p></section>`;
-    const docList = docs.length ? docs.map((d) => `<div class="import-doc"><div><strong>${esc(d.title)}</strong><small>${esc(formatLabel(d.format, d.title))} · ${d.blocks.length} 个文本块${d.warnings.length ? ` · ${esc(d.warnings.join("；"))}` : ""}</small></div><select class="input" data-import-doc-role="${attr(d.sourceId)}" aria-label="资料角色"><option value="questions"${d.role !== "answers" && d.role !== "material" ? " selected" : ""}>题目卷</option><option value="answers"${d.role === "answers" ? " selected" : ""}>答案卷</option><option value="material"${d.role === "material" ? " selected" : ""}>仅材料</option></select><button class="btn btn-sm btn-danger" data-action="import-remove-doc" data-doc="${attr(d.sourceId)}">移除</button></div>`).join("") : `<p class="muted">暂无资料。</p>`;
+    const docList = docs.length ? docs.map((d) => `<div class="import-doc"><div><strong>${esc(d.title)}</strong><small>${esc(formatLabel(d.format, d.title))} · ${d.blocks.length} 个文本块${d.warnings.length ? ` · ${esc(d.warnings.join("；"))}` : ""}</small></div><select class="input" data-import-doc-role="${attr(d.sourceId)}" aria-label="资料角色"><option value="questions"${d.role !== "answers" && d.role !== "material" ? " selected" : ""}>题目卷</option><option value="answers"${d.role === "answers" ? " selected" : ""}>答案卷</option><option value="material"${d.role === "material" ? " selected" : ""}>仅材料</option></select><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="import-remove-doc" data-doc="${attr(d.sourceId)}" title="移除这份资料" aria-label="移除资料：${esc(d.title)}">${actionGlyph("dismiss")}</button></div>`).join("") : `<p class="muted">暂无资料。</p>`;
     const unattached = session.unattached.length ? `<details class="import-unattached"><summary>未归属片段 · ${session.unattached.length} 条原文保留，可据此补录题目</summary>${session.unattached.map((u) => `<div class="import-unattached-item"><strong>${esc(u.reason)}</strong><pre>${esc(u.text)}</pre></div>`).join("")}</details>` : "";
     const taskIssues = session.issues.length ? `<details class="import-task-issues"><summary>任务级提示 · ${session.issues.length} 条</summary><ul>${session.issues.map((i) => `<li>${esc(i.message)}</li>`).join("")}</ul></details>` : "";
     const outcomeHtml = importLastOutcome ? `<div class="notice success import-done"><div><strong>已写入题库 · ${importLastOutcome.preview.changes.added.length + importLastOutcome.preview.changes.modified.length} 道题</strong></div><div class="notice-actions"><button class="btn btn-sm btn-primary" data-action="nav" data-view="home">返回题库</button></div></div>` : "";
@@ -1070,6 +1117,10 @@ export function createApp() {
     else if (dialog?.kind === "about") overlay += renderAbout();
     else if (dialog && "stem" in dialog) overlay += renderQuestionForm(dialog);
     root.innerHTML = navHtml() + `<div class="view view-${view}">${body}</div>` + overlay;
+    if (view === "history" && historyManaging) {
+      const pageSelect = root.querySelector<HTMLInputElement>("#history-select-page");
+      if (pageSelect) pageSelect.indeterminate = pageSelect.dataset.partial === "true";
+    }
     mountEditorDecorations();
     // 结果页只给已挂载的展开卡着色；折叠摘要不生成代码块，也不触发高亮。
     if (view === "result") highlightCode(root);
@@ -1556,7 +1607,68 @@ export function createApp() {
       }
       case "review-page": reviewPage = Number(el.dataset.page); render(); window.scrollTo({ top: 0 }); return;
       case "history-page": historyPage = Number(el.dataset.page); render(); window.scrollTo({ top: 0 }); return;
+      case "history-manage-open": {
+        if (!vault.history.length) return;
+        historyManaging = true;
+        selectedHistoryIds.clear();
+        pendingFocusSelector = '[data-action="toggle-history-select"]';
+        render();
+        announce(`记录管理模式，共 ${vault.history.length} 条记录`);
+        return;
+      }
+      case "history-manage-done": {
+        historyManaging = false;
+        selectedHistoryIds.clear();
+        pendingFocusSelector = '[data-action="history-manage-open"]';
+        render();
+        announce("已退出记录管理模式");
+        return;
+      }
+      case "toggle-history-select": {
+        const recordId = el.dataset.record;
+        if (!historyManaging || !recordId) return;
+        const selected = !selectedHistoryIds.has(recordId);
+        if (selected) selectedHistoryIds.add(recordId); else selectedHistoryIds.delete(recordId);
+        pendingFocusSelector = `[data-action="toggle-history-select"][data-record="${CSS.escape(recordId)}"]`;
+        render();
+        announce(`${selected ? "已选择" : "已取消选择"}，当前已选 ${selectedHistoryIds.size} 条记录`);
+        return;
+      }
+      case "toggle-history-page": {
+        if (!historyManaging) return;
+        const records = [...vault.history].sort((a, b) => b.finishedAt - a.finishedAt);
+        const pages = Math.max(1, Math.ceil(records.length / HISTORY_PAGE_SIZE));
+        const page = Math.min(Math.max(0, historyPage), pages - 1);
+        const ids = records.slice(page * HISTORY_PAGE_SIZE, (page + 1) * HISTORY_PAGE_SIZE).map((record) => record.id);
+        const allSelected = ids.length > 0 && ids.every((id) => selectedHistoryIds.has(id));
+        for (const id of ids) {
+          if (allSelected) selectedHistoryIds.delete(id); else selectedHistoryIds.add(id);
+        }
+        pendingFocusSelector = "#history-select-page";
+        render();
+        announce(allSelected ? `已取消选择本页 ${ids.length} 条记录` : `已选择本页 ${ids.length} 条记录，当前已选 ${selectedHistoryIds.size} 条`);
+        return;
+      }
+      case "delete-selected-records": {
+        if (!historyManaging) return;
+        const ids = vault.history.filter((record) => selectedHistoryIds.has(record.id)).map((record) => record.id);
+        if (ids.length === 0) return;
+        confirm = {
+          title: `删除所选的 ${ids.length} 条完成记录？`, confirmLabel: `删除 ${ids.length} 条记录`, danger: true,
+          html: `<p>将永久删除所选 <strong>${ids.length}</strong> 条完成记录及其作答详情。</p><p>题库、当前草稿、收藏和掌握档案不受影响。</p>`,
+          run: () => {
+            const removed = deleteHistoryRecords(vault, ids);
+            for (const id of ids) selectedHistoryIds.delete(id);
+            if (lastRecordId && ids.includes(lastRecordId)) lastRecordId = null;
+            if (!vault.history.length) { historyManaging = false; historyPage = 0; }
+            else historyPage = Math.min(historyPage, Math.max(0, Math.ceil(vault.history.length / HISTORY_PAGE_SIZE) - 1));
+            changed(0); closeDialog(); render(); toast(`已删除 ${removed} 条完成记录`);
+          },
+        };
+        render(); return;
+      }
       case "delete-record": {
+        if (!historyManaging) return;
         const record = vault.history.find((item) => item.id === el.dataset.record);
         if (!record) return;
         confirm = {
@@ -1564,20 +1676,23 @@ export function createApp() {
           html: `<p>将永久删除《${esc(record.bankTitle)}》于 ${esc(stamp(record.finishedAt))} 的完成记录及 <strong>${record.answers.length}</strong> 条作答详情。</p><p>题库、当前草稿、收藏和掌握档案不受影响。</p>`,
           run: () => {
             if (!deleteHistoryRecord(vault, record.id)) return;
+            selectedHistoryIds.delete(record.id);
             if (lastRecordId === record.id) lastRecordId = null;
+            if (!vault.history.length) { historyManaging = false; historyPage = 0; }
             changed(0); closeDialog(); if (view === "result") view = "history"; render(); toast("完成记录已删除");
           },
         };
         render(); return;
       }
       case "clear-history": {
+        if (!historyManaging) return;
         const count = vault.history.length;
         if (!count) return;
         confirm = {
           title: "清空全部完成记录？", confirmLabel: `清空 ${count} 条记录`, danger: true,
           html: `<p>将永久删除全部 <strong>${count}</strong> 条完成记录及其作答详情。题库、当前草稿、收藏和掌握档案不受影响。</p>`,
           run: () => {
-            const removed = clearHistory(vault); lastRecordId = null; historyPage = 0;
+            const removed = clearHistory(vault); lastRecordId = null; historyPage = 0; historyManaging = false; selectedHistoryIds.clear();
             changed(0); closeDialog(); if (view === "result") view = "history"; render(); toast(`已清空 ${removed} 条完成记录`);
           },
         };

@@ -1,6 +1,6 @@
 [package]
 name = "study-questions"
-version = "1.2.1"
+version = "1.2.2"
 description = "在线刷题桌面端（Tauri 2 + TypeScript）"
 authors = ["Study-Questions"]
 edition = "2021"

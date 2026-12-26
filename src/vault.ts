@@ -861,6 +861,15 @@ export function deleteHistoryRecord(vault: Vault, recordId: string): boolean {
   return true;
 }
 
+/** 按 ID 批量删除完成记录；不存在的 ID 会被忽略，返回实际移除的条数。 */
+export function deleteHistoryRecords(vault: Vault, recordIds: Iterable<string>): number {
+  const ids = new Set(recordIds);
+  if (ids.size === 0) return 0;
+  const before = vault.history.length;
+  vault.history = vault.history.filter((record) => !ids.has(record.id));
+  return before - vault.history.length;
+}
+
 /** 清空全部完成记录，返回移除的条数。 */
 export function clearHistory(vault: Vault): number {
   const count = vault.history.length;

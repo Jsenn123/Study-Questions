@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseBankDetailed, serializeBank } from "../src/bank";
 import { localDateKey } from "../src/review";
 import {
-  blankVault, checkpointDraft, clearBankVersions, clearHistory, cloneVault, createEmptyAnswer, deleteBankVersion, deleteHistoryRecord, elapsedMs, exportReviewPaper,
+  blankVault, checkpointDraft, clearBankVersions, clearHistory, cloneVault, createEmptyAnswer, deleteBankVersion, deleteHistoryRecord, deleteHistoryRecords, elapsedMs, exportReviewPaper,
   finishDraft, fingerprintQuestion, migrateLegacy, normalizeVault, previewImport,
   purgeBank, recordObjectiveResult, recordProgrammingAssessment, restoreBank, restoreUndoDraft, selectTrainingQuestions,
   startDraft, studyMs, togglePause, touchDraft, trashBank, type CompletionRecord, type StoredBank, type Vault,
@@ -166,6 +166,32 @@ describe("版本化导入与题目身份", () => {
     expect(clearBankVersions(vault, bank.uid)).toBe(2);
     expect(vault.versions[bank.uid]).toBeUndefined();
     expect(clearBankVersions(vault, bank.uid)).toBe(0);
+  });
+
+  it("完成记录可按 ID 批量删除，忽略缺失与重复 ID，并保留掌握档案、收藏和题库", () => {
+    const { vault, bank } = fixture();
+    const first = bank.questions[0]!;
+    vault.stars[first.uid] = true;
+    recordObjectiveResult(vault, bank, first, false, T0);
+    for (const step of [0, 1, 2, 3]) {
+      const draft = startDraft(vault, bank.uid, "batch", bank.questions.map((q) => q.uid), T0 + step);
+      vault.activeDrafts[bank.uid] = draft;
+      finishDraft(vault, draft, "finished", T0 + step + 100, true, true);
+    }
+    const ids = vault.history.map((record) => record.id);
+    const stars = JSON.stringify(vault.stars);
+    const mastery = JSON.stringify(vault.mastery);
+    const bankCount = vault.banks.length;
+
+    expect(deleteHistoryRecords(vault, [])).toBe(0);
+    expect(deleteHistoryRecords(vault, new Set([ids[0]!, ids[2]!, "missing", ids[0]!]))).toBe(2);
+    expect(vault.history.map((record) => record.id)).toEqual([ids[1], ids[3]]);
+    expect(deleteHistoryRecords(vault, [ids[1]!, ids[3]!])).toBe(2);
+    expect(vault.history).toEqual([]);
+    expect(deleteHistoryRecords(vault, ids)).toBe(0);
+    expect(JSON.stringify(vault.stars)).toBe(stars);
+    expect(JSON.stringify(vault.mastery)).toBe(mastery);
+    expect(vault.banks).toHaveLength(bankCount);
   });
 
   it("旧数据迁移分配稳定身份并保留错题收藏，不将编程题自动记为错题", () => {

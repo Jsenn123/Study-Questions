@@ -510,6 +510,10 @@ def release_121(browser: Browser, base: str) -> None:
     page.locator('.app-nav [data-action="nav"][data-view="history"]').click()
     page.wait_for_selector(".history-entry")
     assert page.locator(".history-entry").count() == 1
+    assert page.locator('.history-entry [data-action="delete-record"]').count() == 0
+    assert page.locator('[data-action="clear-history"]').count() == 0
+    page.locator('[data-action="history-manage-open"]').click()
+    page.wait_for_selector(".history-entry.is-managing")
     page.locator('[data-action="delete-record"]').click()
     assert "永久删除" in page.locator('[role="dialog"]').inner_text()
     page.locator('[data-action="confirm-accept"]').click()
@@ -589,6 +593,251 @@ def release_121(browser: Browser, base: str) -> None:
         assert not errors, errors
         context.close()
     print("PASS release_121: 题型筛选 / 备选答案 / 单条记录删除 / 回收站恢复与彻底删除 / 刷新后持久化")
+
+
+def release_122(browser: Browser, base: str) -> None:
+    """v1.2.2：危险操作改纸面朱批层级；线稿图标、悬停、键盘焦点、亮暗主题与触控尺寸。"""
+    context = browser.new_context(viewport={"width": 1280, "height": 760}, color_scheme="light")
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    open_fixture(page, base)
+
+    def css(locator, prop: str):
+        return locator.evaluate("(el, prop) => getComputedStyle(el)[prop]", prop)
+
+    def settle():
+        page.wait_for_timeout(240)
+
+    clear_bg = "rgba(0, 0, 0, 0)"
+    trash = '[data-action="delete-bank"]'
+    card_trash = page.locator(trash)
+    history_icon = page.locator('.card-menu [data-action="versions-bank"]')
+    assert "icon-btn danger-icon-btn" in card_trash.get_attribute("class")
+    assert card_trash.locator("svg.btn-glyph").count() == 1 and card_trash.inner_text() == ""
+    assert card_trash.get_attribute("title") == card_trash.get_attribute("aria-label") == "移入回收站"
+    assert history_icon.locator("svg.btn-glyph").count() == 1 and history_icon.inner_text() == ""
+    box = card_trash.bounding_box()
+    assert box is not None and round(box["width"]) == 32 and round(box["height"]) == 32, box
+
+    # 亮色：默认退居为低干扰朱砂线稿，悬停形成纸面批注底与边框，键盘焦点清晰可见。
+    assert css(card_trash, "backgroundColor") == clear_bg and css(card_trash, "borderColor") == clear_bg
+    assert css(card_trash, "color") == "rgb(167, 72, 62)"
+    card_trash.hover()
+    settle()
+    assert css(card_trash, "backgroundColor") == "rgb(251, 230, 226)"
+    assert css(card_trash, "borderColor") == "rgb(206, 138, 128)"
+    assert css(card_trash, "color") == "rgb(152, 50, 42)"
+    page.mouse.move(4, 4)
+    settle()
+    page.keyboard.press("Tab")
+    card_trash.focus()
+    settle()
+    assert css(card_trash, "outlineStyle") == "solid" and css(card_trash, "outlineWidth") == "2px"
+    assert css(card_trash, "outlineColor") == "rgb(193, 62, 53)"
+    card_trash.evaluate("el => el.blur()")
+
+    # 深色通过实际主题开关切换，配色单独校准，不沿用亮色浅红底。
+    page.locator("#theme-toggle").click()
+    assert page.locator("html").get_attribute("data-theme") == "dark"
+    settle()
+    assert css(card_trash, "color") == "rgb(230, 158, 150)"
+    assert css(card_trash, "backgroundColor") == clear_bg
+    card_trash.hover()
+    settle()
+    assert css(card_trash, "backgroundColor") == "rgb(50, 28, 28)"
+    assert css(card_trash, "borderColor") == "rgb(124, 68, 65)"
+    assert css(card_trash, "color") == "rgb(255, 182, 174)"
+    page.locator("#theme-toggle").click()
+    assert page.locator("html").get_attribute("data-theme") == "light"
+
+    # 编辑器：删除收为行尾图标，与排序、编辑按钮对齐；悬停揭示，不仅靠颜色表意。
+    page.locator('[data-action="edit-bank"]').first.click()
+    qtrash = page.locator('.editor-q [data-action="delete-question"]')
+    assert qtrash.count() == 9 and qtrash.first.locator("svg.btn-glyph").count() == 1
+    assert qtrash.first.inner_text() == "" and qtrash.first.get_attribute("title") == "删除 Q1"
+    assert qtrash.first.get_attribute("aria-label") == "删除 Q1"
+    qtrash.first.hover()
+    settle()
+    assert css(qtrash.first, "backgroundColor") == "rgb(251, 230, 226)"
+    assert css(qtrash.first, "borderColor") == "rgb(206, 138, 128)"
+
+    # 确认弹窗保留朱砂警示，但从整块实心红改为同系描边按钮。
+    qtrash.first.click()
+    modal = page.locator('[role="dialog"]')
+    assert "删除 Q1" in modal.inner_text()
+    confirm = modal.locator('[data-action="confirm-accept"]')
+    assert "btn-danger" in confirm.get_attribute("class") and confirm.inner_text() == "保存版本并删除"
+    assert css(confirm, "backgroundColor") == "rgb(255, 248, 244)"
+    assert css(confirm, "borderColor") == "rgb(206, 138, 128)" and css(confirm, "color") == "rgb(152, 50, 42)"
+
+    # 小屏触控目标从 32px 放大到 36px，并确认删除仍会保存版本，供历史弹层使用同一套图标。
+    page.set_viewport_size({"width": 390, "height": 844})
+    settle()
+    box = qtrash.first.bounding_box()
+    assert box is not None and round(box["width"]) == 36 and round(box["height"]) == 36, box
+    page.set_viewport_size({"width": 1280, "height": 760})
+    settle()
+    confirm.click()
+    page.wait_for_timeout(180)
+    assert qtrash.count() == 8
+    page.locator('.app-nav [data-action="nav"][data-view="home"]').click()
+    page.locator('.card-menu [data-action="versions-bank"]').click()
+    dialog = page.locator('[role="dialog"]')
+    assert "版本历史" in dialog.inner_text()
+    clear_versions = dialog.locator('[data-action="clear-versions"]')
+    delete_version = dialog.locator('[data-action="delete-version"]').first
+    assert clear_versions.locator("svg.btn-glyph").count() == 1 and "清空全部版本" in clear_versions.inner_text()
+    assert delete_version.locator("svg.btn-glyph").count() == 1 and delete_version.inner_text() == ""
+    assert css(clear_versions, "backgroundColor") == "rgb(255, 248, 244)"
+    dialog.locator('[data-action="confirm-accept"]').click()
+
+    # 完成记录、回收站与导入资料：主操作维持实心朱砂，危险操作统一描边或图标。
+    page.locator('[data-action="start-bank"]').first.click()
+    page.wait_for_selector(".study-shell")
+    discard = page.locator('[data-action="discard-draft"]')
+    assert discard.locator("svg.btn-glyph").count() == 1 and "放弃本轮" in discard.inner_text()
+    page.locator('[data-action="finish-open"]').click()
+    page.locator('[data-action="finish-ended"]').click()
+    page.wait_for_selector(".view-result")
+    page.locator('.app-nav [data-action="nav"][data-view="history"]').click()
+    page.wait_for_selector(".history-entry")
+    manage_history = page.locator('[data-action="history-manage-open"]')
+    assert manage_history.locator("svg.btn-glyph").count() == 1 and manage_history.inner_text() == "管理"
+    assert page.locator(".history-delete").count() == 0 and page.locator('[data-action="clear-history"]').count() == 0
+    manage_history.click()
+    page.wait_for_selector(".history-entry.is-managing")
+    record_delete = page.locator(".history-delete")
+    clear_history = page.locator('[data-action="clear-history"]')
+    assert record_delete.locator("svg.btn-glyph").count() == 1 and record_delete.inner_text() == ""
+    assert record_delete.get_attribute("title") == "删除记录"
+    assert clear_history.locator("svg.btn-glyph").count() == 1 and "清空全部" in clear_history.inner_text()
+    assert css(record_delete, "color") == "rgb(167, 72, 62)" and css(record_delete, "backgroundColor") == clear_bg
+    assert css(clear_history, "backgroundColor") == "rgb(255, 248, 244)"
+    page.locator('.app-nav [data-action="nav"][data-view="home"]').click()
+    card_trash.click()
+    page.locator('[data-action="confirm-accept"]').click()
+    page.locator(".trash-section summary").click()
+    restore = page.locator('[data-action="restore-bank"]')
+    purge = page.locator('[data-action="purge-bank"]')
+    assert purge.locator("svg.btn-glyph").count() == 1 and purge.inner_text() == "彻底删除"
+    assert css(purge, "backgroundColor") == "rgb(255, 248, 244)" and css(restore, "backgroundColor") != clear_bg
+    assert not errors, errors
+    context.close()
+    print("PASS release_122: 纸面朱批危险按钮 / 线稿图标 / 悬停与键盘焦点 / 亮暗主题 / 移动触控 36px / 版本-记录-回收站一致性")
+
+
+def history_management(browser: Browser, base: str) -> None:
+    """完成记录管理：默认隐藏删除，按需多选、跨页保留选择、批量永久删除与刷新持久化。"""
+    context = browser.new_context(viewport={"width": 1440, "height": 960}, color_scheme="light")
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    open_fixture(page, base)
+
+    # 生成 12 条记录，覆盖 10 + 2 的分页和跨页选择。
+    for _ in range(12):
+        page.locator('[data-action="start-bank"]').first.click()
+        page.wait_for_selector(".study-shell")
+        page.locator('[data-action="finish-open"]').click()
+        page.locator('[data-action="finish-ended"]').click()
+        page.wait_for_selector(".view-result")
+        page.locator('.app-nav [data-action="nav"][data-view="home"]').click()
+        page.wait_for_selector('[data-action="start-bank"]')
+    page.locator('.app-nav [data-action="nav"][data-view="history"]').click()
+    page.wait_for_selector(".history-entry")
+
+    # 普通态只展示管理入口；行删除、清空和复选框均不出现。
+    assert page.locator(".big-count strong").inner_text() == "12"
+    assert page.locator(".history-entry").count() == 10
+    manage = page.locator('[data-action="history-manage-open"]')
+    assert manage.count() == 1 and manage.inner_text() == "管理" and manage.locator("svg.btn-glyph").count() == 1
+    for selector in ('.history-entry [data-action="delete-record"]', '[data-action="clear-history"]', '[data-action="delete-selected-records"]', ".history-check-input"):
+        assert page.locator(selector).count() == 0, selector
+
+    # 进入管理后才出现勾选框与删除按钮；整行可点选，未选择时批量删除禁用。
+    manage.click()
+    page.wait_for_selector(".history-entry.is-managing")
+    assert page.locator(".history-entry.is-managing").count() == 10
+    assert page.locator('.history-row[data-action="open-record"]').count() == 0
+    assert page.locator('.history-entry [data-action="delete-record"]').count() == 10
+    delete_selected = page.locator('[data-action="delete-selected-records"]')
+    assert delete_selected.is_disabled() and page.locator(".history-selection-state strong").inner_text() == "已选 0 条"
+    page.locator(".history-entry .history-check-input").nth(0).click()
+    assert page.locator(".history-entry .history-check-input").nth(0).is_checked()
+    page.locator(".history-row-selecting").nth(1).click()
+    assert page.locator(".history-entry.is-selected").count() == 2
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 2 条"
+    assert not delete_selected.is_disabled() and "删除所选 (2)" in delete_selected.inner_text()
+
+    # 翻到第二页后保留第一页选择；全选本页可反复切换，两页合计 4 条。
+    page.locator('[data-action="history-page"][data-page="1"]').click()
+    assert page.locator(".history-entry").count() == 2
+    assert page.locator(".history-entry.is-selected").count() == 0
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 2 条"
+    page.locator("#history-select-page").click()
+    assert page.locator(".history-entry.is-selected").count() == 2 and page.locator("#history-select-page").is_checked()
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 4 条"
+    page.locator("#history-select-page").click()
+    assert page.locator(".history-entry.is-selected").count() == 0 and not page.locator("#history-select-page").is_checked()
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 2 条"
+    page.locator("#history-select-page").click()
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 4 条"
+
+    # 返回第一页：全选本页呈半选态；再选第三条，形成跨页 5 条选择。
+    page.locator('[data-action="history-page"][data-page="0"]').click()
+    assert page.locator(".history-entry.is-selected").count() == 2
+    assert page.locator("#history-select-page").evaluate("el => el.indeterminate") is True
+    assert not page.locator("#history-select-page").is_checked()
+    page.locator(".history-row-selecting").nth(2).click()
+    assert page.locator(".history-entry.is-selected").count() == 3
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 5 条"
+
+    # 批量删除只移除所选 5 条，保留 7 条；管理态下清空选择并等待下一次操作。
+    delete_selected.click()
+    dialog = page.locator('[role="dialog"]')
+    assert "删除所选的 5 条完成记录" in dialog.inner_text() and "掌握档案不受影响" in dialog.inner_text()
+    assert dialog.locator('[data-action="confirm-accept"]').inner_text() == "删除 5 条记录"
+    dialog.locator('[data-action="confirm-accept"]').click()
+    page.wait_for_function("document.querySelectorAll('.history-entry').length === 7")
+    assert page.locator(".big-count strong").inner_text() == "7"
+    assert page.locator(".history-entry.is-managing").count() == 7 and page.locator(".history-entry.is-selected").count() == 0
+    assert page.locator(".history-selection-state strong").inner_text() == "已选 0 条" and delete_selected.is_disabled()
+    assert "已删除 5 条完成记录" in page.locator("#toast").inner_text()
+    page.wait_for_function("document.querySelector('#save-status')?.classList.contains('saved')")
+
+    # 刷新后剩余 7 条仍在，且重新默认收起所有删除入口。
+    page.reload(wait_until="networkidle")
+    page.locator('.app-nav [data-action="nav"][data-view="history"]').click()
+    assert page.locator(".big-count strong").inner_text() == "7" and page.locator(".history-entry").count() == 7
+    assert page.locator(".history-delete").count() == 0 and page.locator('[data-action="clear-history"]').count() == 0
+
+    # “完成”退出管理并清空选择，焦点回到管理入口。
+    page.locator('[data-action="history-manage-open"]').click()
+    page.locator(".history-entry .history-check-input").first.click()
+    assert page.locator(".history-entry.is-selected").count() == 1
+    page.locator('[data-action="history-manage-done"]').click()
+    assert page.locator(".history-entry.is-managing").count() == 0 and page.locator(".history-check-input").count() == 0
+    assert page.locator('[data-action="history-manage-open"]').count() == 1
+    assert page.evaluate("document.activeElement?.dataset.action") == "history-manage-open"
+
+    # “清空全部”仍保留二次确认；清空后退出管理并持久化空状态。
+    page.locator('[data-action="history-manage-open"]').click()
+    page.locator('[data-action="clear-history"]').click()
+    dialog = page.locator('[role="dialog"]')
+    assert "清空全部完成记录" in dialog.inner_text() and dialog.locator('[data-action="confirm-accept"]').inner_text() == "清空 7 条记录"
+    dialog.locator('[data-action="confirm-accept"]').click()
+    page.wait_for_selector(".history-list", state="detached")
+    assert "还没有完成记录" in page.locator("main").inner_text()
+    assert page.locator('[data-action="history-manage-open"]').count() == 0
+    assert "已清空 7 条完成记录" in page.locator("#toast").inner_text()
+    page.wait_for_function("document.querySelector('#save-status')?.classList.contains('saved')")
+    page.reload(wait_until="networkidle")
+    page.locator('.app-nav [data-action="nav"][data-view="history"]').click()
+    assert page.locator(".history-entry").count() == 0 and "还没有完成记录" in page.locator("main").inner_text()
+    assert not errors, errors
+    context.close()
+    print("PASS history_management: 管理入口 / 默认隐藏删除 / 整行点选 / 全选本页与半选态 / 跨页批量删除 / 退出与清空 / 刷新持久化")
 
 
 def navigator_and_about(browser: Browser, base: str) -> None:
@@ -761,6 +1010,8 @@ def main() -> None:
                 training_mode(browser, base)
                 navigator_and_about(browser, base)
                 release_121(browser, base)
+                release_122(browser, base)
+                history_management(browser, base)
             finally:
                 browser.close()
     except Exception:
