@@ -161,8 +161,16 @@ export async function pickImportDocument(): Promise<{ name: string; bytes: Uint8
   });
   const path = Array.isArray(selected) ? selected[0] : selected;
   if (!path) return null;
-  const data = await invoke<number[]>("read_document_bytes", { path });
-  return { name: path.split(/[\\/]/).pop() || "导入资料", bytes: Uint8Array.from(data) };
+  const data = await invoke<ArrayBuffer>("read_document_bytes", { path });
+  return { name: path.split(/[\\/]/).pop() || "导入资料", bytes: new Uint8Array(data) };
+}
+
+/** 持久化高级导入草稿到 Tauri 应用数据目录。 */
+export async function loadImportWorkspaceFile(): Promise<string | null> {
+  return invoke<string | null>("load_import_workspace");
+}
+export async function saveImportWorkspaceFile(contents: string): Promise<void> {
+  await invoke("save_import_workspace", { contents });
 }
 
 /** 弹出原生保存对话框，返回目标路径；取消时返回 null。纯文本提示词使用独立的 .txt 过滤器。 */

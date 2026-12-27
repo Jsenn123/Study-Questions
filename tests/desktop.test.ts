@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: native.save }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { onCloseRequested, openRepositoryUrl, pickSavePath, REPOSITORY_URL } from "../src/desktop";
+import { loadImportWorkspaceFile, onCloseRequested, openRepositoryUrl, pickSavePath, REPOSITORY_URL, saveImportWorkspaceFile } from "../src/desktop";
 
 describe("原生窗口关闭握手 v1.0.1", () => {
   beforeEach(() => {
@@ -40,6 +40,15 @@ describe("原生窗口关闭握手 v1.0.1", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("使用独立原生命令读写导入草稿", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce("draft-json");
+    expect(await loadImportWorkspaceFile()).toBe("draft-json");
+    expect(invoke).toHaveBeenCalledWith("load_import_workspace");
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await saveImportWorkspaceFile("next-draft");
+    expect(invoke).toHaveBeenLastCalledWith("save_import_workspace", { contents: "next-draft" });
   });
 
   it("保存成功后销毁已经确认关闭的窗口，不再发起一次会被拦截的 close", async () => {

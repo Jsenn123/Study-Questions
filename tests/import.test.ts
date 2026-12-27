@@ -190,6 +190,11 @@ describe("校对与提交工作区", () => {
   function memoryStorage(): WorkspaceStorage & { data: string | null } {
     return { data: null, async load() { return this.data; }, async save(json: string) { this.data = json; } };
   }
+  it("持久化失败会向调用方抛错，不再静默吞掉", async () => {
+    const storage: WorkspaceStorage = { async load() { return null; }, async save() { throw new Error("磁盘已满"); } };
+    const ws = await ImportWorkspace.open(storage, () => 1000);
+    await expect(ws.newSession("测试")).rejects.toThrow("磁盘已满");
+  });
   it("编辑、确认、忽略、撤销与持久化恢复", async () => {
     const storage = memoryStorage();
     const ws = await ImportWorkspace.open(storage, () => 1000);

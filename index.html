@@ -6,11 +6,9 @@
     <!-- 让浏览器/系统按当前主题渲染原生控件（滚动条、输入框等） -->
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f3efe6" />
-    <title>Study Questions · 纸面学习台</title>
+    <title>Study Questions · 在线刷题</title>
     <link rel="icon" type="image/png" href="/favicon.png" />
-    <!-- 代码高亮主题：两套样式表按 data-theme 切换 disabled（见 src/app.ts 的 applyTheme） -->
-    <link rel="stylesheet" href="/lib/highlightjs/github.min.css" id="hljs-light-theme" />
-    <link rel="stylesheet" href="/lib/highlightjs/github-dark.min.css" id="hljs-dark-theme" disabled />
+    <!-- 代码高亮样式统一在 src/style.css 中按亮/暗主题变量定义，避免双主题冲突 -->
     <!-- 应用样式由 src/main.ts 引入，Vite 会打包进 dist/assets -->
   </head>
   <body>
@@ -96,30 +94,8 @@
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <div id="sr-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
-    <!-- highlight.js 核心 + 各语言语法包（本地文件，位于 public/lib/highlightjs） -->
+    <!-- highlight.js 核心同步加载；语言包在对应代码块出现时从本地按需加载。 -->
     <script src="/lib/highlightjs/highlight.min.js"></script>
-    <script src="/lib/highlightjs/java.min.js"></script>
-    <script src="/lib/highlightjs/python.min.js"></script>
-    <script src="/lib/highlightjs/javascript.min.js"></script>
-    <script src="/lib/highlightjs/cpp.min.js"></script>
-    <script src="/lib/highlightjs/go.min.js"></script>
-    <script src="/lib/highlightjs/rust.min.js"></script>
-    <script src="/lib/highlightjs/c.min.js"></script>
-    <script src="/lib/highlightjs/csharp.min.js"></script>
-    <script src="/lib/highlightjs/sql.min.js"></script>
-    <script src="/lib/highlightjs/typescript.min.js"></script>
-    <script src="/lib/highlightjs/php.min.js"></script>
-    <script src="/lib/highlightjs/ruby.min.js"></script>
-    <script src="/lib/highlightjs/swift.min.js"></script>
-    <script src="/lib/highlightjs/kotlin.min.js"></script>
-    <script src="/lib/highlightjs/scala.min.js"></script>
-    <script src="/lib/highlightjs/r.min.js"></script>
-    <script src="/lib/highlightjs/bash.min.js"></script>
-    <script src="/lib/highlightjs/css.min.js"></script>
-    <script src="/lib/highlightjs/json.min.js"></script>
-    <script src="/lib/highlightjs/xml.min.js"></script>
-    <script src="/lib/highlightjs/yaml.min.js"></script>
-    <script src="/lib/highlightjs/markdown.min.js"></script>
 
     <!-- TypeScript 应用入口（ES module，Vite 打包） -->
     <script type="module" src="/src/main.ts"></script>

@@ -260,9 +260,9 @@ export function renderCodeFill(q: Question, userAns: string, isRevealed: boolean
 
 export function renderProgramming(_q: Question, userAns: string, isRevealed: boolean, _mode: QuizMode): string {
   return '<div class="code-fill-wrap"><div class="code-editor-shell" data-editor-shell><div class="code-editor-gutter" data-editor-gutter aria-hidden="true"></div>' +
-    '<div class="code-editor-surface"><textarea class="code-fill-textarea code-editor" id="fill-answer" rows="10" aria-label="编程题作答" placeholder="在此编写代码…（Tab / Shift+Tab 缩进，Ctrl+Z 撤销）" autocomplete="off" spellcheck="false" autocapitalize="off" wrap="soft">' + escapeHtml(userAns) + "</textarea>" +
+    '<div class="code-editor-surface"><textarea class="code-fill-textarea code-editor" id="fill-answer" rows="10" aria-label="编程题作答" placeholder="在此编写代码…（Tab / Shift+Tab 缩进，Ctrl+Z 撤销）" autocomplete="off" spellcheck="false" autocapitalize="off"' + (isRevealed ? " disabled" : "") + ">" + escapeHtml(userAns) + "</textarea>" +
     '<div class="code-editor-band" data-editor-current aria-hidden="true"></div><div class="code-editor-measure" data-editor-measure aria-hidden="true"></div></div></div>' +
-    '<div class="editor-tools"><span class="muted">Tab / Shift+Tab 缩进 · Ctrl+Z 撤销 · Ctrl+Y 重做 · 提交后查看参考解答</span>' +
+    '<div class="editor-tools"><span class="muted">' + (isRevealed ? "已显示参考解答；可继续修改草稿练习，点击下方按钮完成自评" : "Tab / Shift+Tab 缩进 · Ctrl+Z 撤销 · Ctrl+Y 重做 · 提交后查看参考解答") + '</span>' +
     (isRevealed ? "" : '<button class="btn btn-primary" type="button" data-action="submit-fill">提交并查看参考解答</button>') + "</div></div>";
 }
 

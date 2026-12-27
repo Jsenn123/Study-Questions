@@ -72,7 +72,7 @@ export function renderMd(text: string | null | undefined): string {
 
   // 步骤 1：抽出代码块，替换为占位符（前后补空行使其独立成段）
   const codeBlocks: string[] = [];
-  result = result.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, lang: string, code: string) => {
+  result = result.replace(/```([\w+#.-]*)\n([\s\S]*?)```/g, (_match, lang: string, code: string) => {
     const index = codeBlocks.length;
     codeBlocks.push(codeBlockHtml(code, lang));
     return `\n\n%%CODEBLOCK_${index}%%\n\n`;
@@ -83,8 +83,13 @@ export function renderMd(text: string | null | undefined): string {
   // 不转义会被浏览器当成真实元素，同时也堵住题面注入脚本的口子。
   result = escapeHtml(result);
 
-  // 步骤 2：行内格式（行内代码、粗体、斜体、无序列表）
-  result = result.replace(/`([^`]+)`/g, "<code>$1</code>");
+  // 步骤 2：先抽出行内代码为占位符，避免其内部的 * / ** / - 被误解析为排版语法
+  const inlineCodes: string[] = [];
+  result = result.replace(/`([^`]+)`/g, (_match, code: string) => {
+    const index = inlineCodes.length;
+    inlineCodes.push(`<code>${code}</code>`);
+    return `%%INLINECODE_${index}%%`;
+  });
   result = result.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
   // 先保护 ASCII 字母数字之间的 *（如 a*b、2*a），避免被误判为斜体标记
   result = result.replace(/([a-zA-Z0-9])\*([a-zA-Z0-9])/g, "$1%%STAR%%$2");
@@ -152,6 +157,10 @@ export function renderMd(text: string | null | undefined): string {
     result = result.replace(`<p>%%TABLE_${j}%%</p>`, block);
     result = result.replace(`%%TABLE_${j}%%`, block);
   }
+  for (let k = 0; k < inlineCodes.length; k++) {
+    const code = inlineCodes[k] ?? "";
+    result = result.replace(`%%INLINECODE_${k}%%`, code);
+  }
   return result;
 }
 
@@ -160,15 +169,47 @@ function getHljs(): HighlightApi | undefined {
   return (window as unknown as { hljs?: HighlightApi }).hljs;
 }
 
-/** 对容器内所有代码块应用 highlight.js 高亮（hljs 由 index.html 预先引入）。 */
+const LANGUAGE_FILES: Record<string, string> = {
+  java: "java", python: "python", py: "python", javascript: "javascript", js: "javascript",
+  cpp: "cpp", "c++": "cpp", cxx: "cpp", go: "go", rust: "rust", rs: "rust", c: "c",
+  csharp: "csharp", "c#": "csharp", cs: "csharp", sql: "sql", typescript: "typescript", ts: "typescript",
+  php: "php", ruby: "ruby", rb: "ruby", swift: "swift", kotlin: "kotlin", kt: "kotlin",
+  scala: "scala", r: "r", bash: "bash", sh: "bash", shell: "bash", css: "css", json: "json",
+  xml: "xml", html: "xml", yaml: "yaml", yml: "yaml", markdown: "markdown", md: "markdown",
+};
+const languageLoads = new Map<string, Promise<void>>();
+
+function loadLanguage(file: string): Promise<void> {
+  const existing = languageLoads.get(file);
+  if (existing) return existing;
+  const pending = new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `/lib/highlightjs/${file}.min.js`;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error(`无法加载 ${file} 代码高亮语言包`));
+    document.head.appendChild(script);
+  });
+  languageLoads.set(file, pending);
+  pending.catch(() => languageLoads.delete(file));
+  return pending;
+}
+
+/** 仅加载容器中实际出现的本地语言包；语言包失败时保留已转义的纯文本代码。 */
 export function highlightCode(container: ParentNode): void {
   const hljs = getHljs();
   if (!hljs) return;
   container.querySelectorAll<HTMLElement>("pre code").forEach((block) => {
-    try {
-      hljs.highlightElement(block);
-    } catch {
-      // 未知语言或已高亮过的节点：保持纯文本显示即可。
-    }
+    if (block.dataset.highlighted === "yes" || block.dataset.highlightPending === "yes") return;
+    const languageClass = [...block.classList].find((name) => name.startsWith("language-"));
+    const language = languageClass?.slice("language-".length).toLowerCase() ?? "";
+    const file = LANGUAGE_FILES[language];
+    const apply = () => {
+      if (!block.isConnected) return;
+      try { hljs.highlightElement(block); block.dataset.highlighted = "yes"; }
+      catch { /* 未知语言或高亮失败时保留纯文本。 */ }
+    };
+    if (!file) { apply(); return; }
+    block.dataset.highlightPending = "yes";
+    void loadLanguage(file).then(apply).catch(() => {}).finally(() => { delete block.dataset.highlightPending; });
   });
 }

@@ -49,9 +49,9 @@ export class ImportWorkspace {
 
   static async open(storage: WorkspaceStorage, now: () => number = () => Date.now()): Promise<ImportWorkspace> {
     const ws = new ImportWorkspace(storage, now);
-    try {
-      const raw = await storage.load();
-      if (raw) {
+    const raw = await storage.load();
+    if (raw) {
+      try {
         const parsed = JSON.parse(raw) as Partial<StoredWorkspace>;
         if (parsed && parsed.format === STORAGE_KEY_FORMAT && parsed.version === STORAGE_VERSION && Array.isArray(parsed.sessions)) {
           ws.sessions = parsed.sessions.filter((s): s is ImportSession => !!s && typeof s.id === "string" && Array.isArray(s.candidates) && Array.isArray(s.documents));
@@ -63,9 +63,14 @@ export class ImportWorkspace {
             if (!Array.isArray(s.issues)) s.issues = [];
             for (const c of s.candidates) if (c.status !== "ignored") evaluateCandidate(c);
           }
+        } else {
+          throw new Error("导入草稿格式无法识别；为避免覆盖数据，未创建空白工作区");
         }
+      } catch (err) {
+        if (err instanceof SyntaxError) throw new Error("导入草稿内容损坏，未覆盖现有文件；请先备份应用数据再清理草稿");
+        throw err;
       }
-    } catch { /* 任务区损坏时从空工作区开始，不触碰正式题库 */ }
+    }
     return ws;
   }
 
@@ -79,11 +84,12 @@ export class ImportWorkspace {
     const snapshot: StoredWorkspace = {
       format: STORAGE_KEY_FORMAT, version: STORAGE_VERSION,
       activeSessionId: this.activeSessionId,
-      // 历史快照保留最近 12 步；原始文档随会话保留以便回跳与再次校对。
-      sessions: this.sessions.map((s) => ({ ...cloneSession(s), history: s.history.slice(-12) })),
+      // 历史快照最多保留最近 5 步，限制重复保存原文带来的占用。
+      sessions: this.sessions.map((s) => ({ ...cloneSession(s), history: s.history.slice(-5) })),
     };
     const json = JSON.stringify(snapshot);
-    this.saveChain = this.saveChain.then(() => this.storage!.save(json)).catch(() => { /* 下一次改动会再次尝试写盘 */ });
+    // 允许下一次写入在前一次失败后重试，但必须把本次错误交给界面显示。
+    this.saveChain = this.saveChain.catch(() => {}).then(() => this.storage!.save(json));
     await this.saveChain;
   }
 

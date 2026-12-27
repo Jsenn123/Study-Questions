@@ -1,6 +1,6 @@
 {
   "name": "study-questions-tauri",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "在线刷题 —— TypeScript + Rust (Tauri 2) 重写版：Markdown 题库、十三种题型、资料导入与两种刷题模式。",
   "type": "module",

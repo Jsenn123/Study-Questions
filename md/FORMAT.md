@@ -109,7 +109,7 @@ def find_max(items):
 
 ## 4. 主观题结构块（后 6 种）
 
-六种主观题在题目标题下方直接放一个 `study-subjective` 围栏块。语言标记必须写 `study-subjective`，块内是一个 JSON 对象；不要把 JSON 再包在普通代码围栏里，不要在外层再套 Markdown 代码围栏。
+六种主观题在题目标题下方直接放一个 `study-subjective` 围栏块。语言标记必须写 `study-subjective`，块内是一个 JSON 对象；不要把 JSON 再包在普通代码围栏里，不要在外层再套 Markdown 代码围栏。推荐把整题题干写在 JSON 的 `stem` 字段；为兼容常见写法，若省略 `stem`，解析器会使用结构块之前的外层正文作为题干。若两处都填写，会采用 JSON 内的 `stem` 并给出重复题干警告。
 
 结构块示例：
 
@@ -152,7 +152,7 @@ def find_max(items):
 | 字段 | 是否必填 | 规则 |
 |---|---|---|
 | `version` | 必填 | 固定为数字 `1` |
-| `stem` | 必填 | 非空字符串，整题题干；不能只写在外层 Markdown 正文 |
+| `stem` | 推荐 | 非空字符串，整题题干；省略时可由结构块之前的外层 Markdown 正文提供 |
 | `answer` | 可选 | 整题参考答案。仅适合没有 `parts` 的单区题；有 `parts` 时应把参考写进各小问的 `reference`，根上不要再写非空 `answer` |
 | `explanation` | 可选 | 整题解析，字符串 |
 | `material` | 可选 | 公共材料，字符串 |

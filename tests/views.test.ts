@@ -84,8 +84,12 @@ describe("判断、填空与代码作答", () => {
 describe("编程题自评与反馈", () => {
   it("提交前不泄露参考解答，揭示后保留自己的代码并提供自评", () => {
     const before = renderProgramming(q9!, "const answer = 42 < 100;", false, "instant");
+    const revealed = renderProgramming(q9!, "const answer = 42 < 100;", true, "instant");
     expect(before).not.toContain("ref-solution");
     expect(before).toContain("&lt; 100");
+    expect(revealed).toContain('id="fill-answer"');
+    expect(revealed).toContain("disabled>");
+    expect(revealed).not.toContain('data-action="submit-fill"');
     const card = renderQuestionCard(q9!, "const answer = 42 < 100;", true, { mode: "instant", starred: false, selfAssessment: "mastered" });
     expect(card).toContain("ref-solution");
     expect(card).toContain('data-action="assess-programming" data-kind="mastered" aria-pressed="true"');

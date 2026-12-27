@@ -15,8 +15,8 @@ import { TYPE_CN, serializeBank } from "./bank";
 import { QUESTION_TYPE_DEFS, questionTypeMeta } from "./question-types";
 import { hasSubjectiveWork, isSubjectiveQuestion, logicalParts, toggleRubricCheck, validateSubjectiveContent, withSelfScore } from "./subjective";
 import {
-  closeWindow, initDesktopChrome, minimizeWindow, onCloseRequested, pickBackupFile,
-  openRepositoryUrl, pickBackupSavePath, pickImportDocument, pickSavePath, readTextFile, toggleMaximizeWindow, writeTextFile,
+  closeWindow, initDesktopChrome, isTauriRuntime, loadImportWorkspaceFile, minimizeWindow, onCloseRequested, pickBackupFile,
+  openRepositoryUrl, pickBackupSavePath, pickImportDocument, pickSavePath, readTextFile, saveImportWorkspaceFile, toggleMaximizeWindow, writeTextFile,
 } from "./desktop";
 import { ImportWorkspace, type CommitOutcome } from "./import-workspace";
 import { candidateQuestionTypes, formatLabel } from "./import/recognize";
@@ -33,6 +33,11 @@ import {
 } from "./editor";
 import { ABOUT } from "./about";
 import { studyNavigatorCell } from "./study-navigator";
+import { actionGlyph, fileStamp, formatDuration, splitMetaList, stamp } from "./ui/presentation";
+import { renderAboutView, renderSettingsView } from "./views/settings";
+import { renderConfirmOverlay, renderKeyboardHelpOverlay } from "./views/overlays";
+import { renderHomeView } from "./views/home";
+import { renderReviewView } from "./views/review";
 import {
   AI_PROMPT_FILENAME, FORMAT_SPEC_FILENAME, FORMAT_SPEC_TEXT, buildAiConversionPrompt,
   normalizeStandardMarkdownInput, standardImportBlockers,
@@ -64,36 +69,6 @@ interface ConfirmState {
 
 const esc = escapeHtml;
 const attr = escapeAttr;
-type ActionGlyph = "trash" | "dismiss" | "history" | "manage";
-function actionGlyph(kind: ActionGlyph): string {
-  const shapes: Record<ActionGlyph, string> = {
-    trash: '<path d="M3.75 5.75h12.5"/><path d="M7.25 5.75V4.5a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1v1.25"/><path d="m5.25 5.75.7 8.58a1.75 1.75 0 0 0 1.74 1.62h4.62a1.75 1.75 0 0 0 1.74-1.62l.7-8.58"/><path d="M8.25 8.75v3.75M11.75 8.75v3.75"/>',
-    dismiss: '<circle cx="10" cy="10" r="6.5"/><path d="m7.75 7.75 4.5 4.5m0-4.5-4.5 4.5"/>',
-    history: '<path d="M4.25 10a5.75 5.75 0 1 0 1.62-4L4.25 7.5"/><path d="M4.25 3.75V7.5h3.75"/><path d="M10 6.8v3.55l2.25 1.3"/>',
-    manage: '<path d="M3.25 5.5h2l1.1 1.1 2.1-2.1M3.25 10h2l1.1 1.1 2.1-2.1M3.25 14.5h2l1.1 1.1 2.1-2.1"/><path d="M10.5 5.5h6.25M10.5 10h6.25M10.5 14.5h6.25"/>',
-  };
-  return `<svg class="btn-glyph" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${shapes[kind]}</svg>`;
-}
-function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-function stamp(ms: number): string {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-function fileStamp(now = Date.now()): string {
-  const d = new Date(now);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-}
-function splitMetaList(value: string): string[] {
-  return [...new Set(value.split(/[,，\s]+/).map((v) => v.trim()).filter(Boolean))];
-}
 const DEFAULT_TRAINING: TrainingConfig = {
   tags: [], questionTypes: [], difficulty: null, shuffle: true, seed: 20260101, onlyUnseen: false,
   onlyWrong: false, onlyStarred: false, count: null,
@@ -106,6 +81,7 @@ export function createApp() {
   const root = document.getElementById("app") as HTMLElement;
   const titleContext = document.getElementById("titlebar-context");
   let vault: Vault;
+  let cachedVaultSize = 0;
   let view: View = "home";
   let selectedBankUid: string | null = null;
   let lastRecordId: string | null = null;
@@ -132,6 +108,7 @@ export function createApp() {
   let dialogContext: { kind: "import" | "training" | "question"; bankUid?: string; uid?: string } | null = null;
   let confirm: ConfirmState | null = null;
   let timerHandle: number | null = null;
+  let toastTimer: number | null = null;
   let appFocused = true;
   let editorPreview = false;
   const editorHistory = createEditorHistory();
@@ -146,6 +123,7 @@ export function createApp() {
   let importEditId: string | null = null;
   let showAdvancedImport = false;
   let guidePreview: "spec" | "prompt" | null = null;
+  let keyboardHelpOpen = false;
 
   function foreground(): boolean {
     return appFocused && document.visibilityState === "visible";
@@ -162,7 +140,8 @@ export function createApp() {
     if (!el) return;
     el.textContent = message;
     el.classList.add("show");
-    window.setTimeout(() => el.classList.remove("show"), 2800);
+    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => { el.classList.remove("show"); toastTimer = null; }, 2800);
   }
   function announce(message: string) {
     const live = document.getElementById("sr-live");
@@ -179,12 +158,6 @@ export function createApp() {
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
     const icon = document.getElementById("theme-icon");
     if (icon) icon.textContent = dark ? "☀" : "☾";
-    const light = document.getElementById("hljs-light-theme");
-    const darkCss = document.getElementById("hljs-dark-theme");
-    if (light && darkCss) {
-      (light as HTMLLinkElement).disabled = dark;
-      (darkCss as HTMLLinkElement).disabled = !dark;
-    }
   }
   function updateSaveBadge() {
     const badge = document.getElementById("save-status");
@@ -199,6 +172,7 @@ export function createApp() {
   }
   function changed(delay = 450) {
     nextRevision();
+    cachedVaultSize = JSON.stringify(vault).length;
     if (!storageBlocked) saveStatus = "dirty";
     updateSaveBadge();
     if (saveTimer !== null) window.clearTimeout(saveTimer);
@@ -291,8 +265,27 @@ export function createApp() {
   async function ensureImportWorkspace(): Promise<ImportWorkspace> {
     if (importWs) return importWs;
     const storage = {
-      load: async () => { try { return window.localStorage.getItem(IMPORT_STORAGE_KEY); } catch { return null; } },
-      save: async (json: string) => { try { window.localStorage.setItem(IMPORT_STORAGE_KEY, json); } catch { throw new Error("导入工作区本地存储空间不足，请先提交或清理旧任务"); } },
+      load: async () => {
+        if (isTauriRuntime()) {
+          const stored = await loadImportWorkspaceFile();
+          if (stored !== null) return stored;
+          let legacy: string | null;
+          try { legacy = window.localStorage.getItem(IMPORT_STORAGE_KEY); }
+          catch { throw new Error("无法读取旧版导入草稿；请检查应用存储权限后重试"); }
+          if (legacy !== null) {
+            await saveImportWorkspaceFile(legacy);
+            window.localStorage.removeItem(IMPORT_STORAGE_KEY);
+          }
+          return legacy;
+        }
+        try { return window.localStorage.getItem(IMPORT_STORAGE_KEY); }
+        catch { throw new Error("无法读取导入草稿；请检查浏览器存储权限后重试"); }
+      },
+      save: async (json: string) => {
+        if (isTauriRuntime()) { await saveImportWorkspaceFile(json); return; }
+        try { window.localStorage.setItem(IMPORT_STORAGE_KEY, json); }
+        catch { throw new Error("导入工作区本地存储空间不足，请提交或清理旧任务后重试"); }
+      },
     };
     importWs = await ImportWorkspace.open(storage, () => Date.now());
     return importWs;
@@ -447,7 +440,9 @@ export function createApp() {
   function cloneBank(bank: StoredBank): StoredBank { return JSON.parse(JSON.stringify(bank)) as StoredBank; }
 
   async function exportBackup() {
+    const previousBackupAt = vault.preferences.lastBackupAt;
     try {
+      vault.preferences.lastBackupAt = Date.now();
       const encoded = await encodeVault(vault);
       const name = `study-questions-backup-${fileStamp()}.json`;
       const path = await pickBackupSavePath(name);
@@ -456,8 +451,14 @@ export function createApp() {
         const url = URL.createObjectURL(new Blob([encoded], { type: "application/json" }));
         const a = document.createElement("a"); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url);
       }
-      toast(`备份已导出 · ${(encoded.length / 1024).toFixed(1)} KB`);
-    } catch (err) { toast(`导出失败：${err instanceof Error ? err.message : String(err)}`); }
+      changed(0);
+      const saved = await persistNow();
+      toast(saved ? `备份已导出 · ${(encoded.length / 1024).toFixed(1)} KB` : `备份已导出，但上次备份时间未能保存：${saveError}`);
+    } catch (err) {
+      if (previousBackupAt === undefined) delete vault.preferences.lastBackupAt;
+      else vault.preferences.lastBackupAt = previousBackupAt;
+      toast(`导出失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   async function importBackup() {
     try {
@@ -514,9 +515,9 @@ export function createApp() {
   function navHtml(): string {
     const due = dueAllCount();
     return `<nav class="app-nav" aria-label="主导航">
-      <div class="nav-brand"><span class="eyebrow">STUDY DESK / 学习台</span><strong>Study Questions</strong></div>
+      <div class="nav-brand"><span class="eyebrow">STUDY DESK</span><strong>在线刷题</strong></div>
       <div class="nav-links">
-        ${navButton("home", "题库", "▦")}${navButton("import", "导入", "⇥")}${navButton("review", `复习${due ? ` · ${due}` : ""}`, "↻")}${navButton("history", "记录", "◷")}${navButton("settings", "数据与设置", "⚙")}
+        ${navButton("home", "题库", "▦")}${navButton("import", "导入", "⇥")}${navButton("review", `复习${due ? ` · ${due}` : ""}`, "↻")}${navButton("history", "记录", "◷")}${navButton("settings", "设置", "⚙")}
       </div>
       <button id="save-status" class="save-badge ${storageBlocked ? "error" : saveStatus}" data-action="save-now" title="${attr(storageBlocked ? loadWarning : "点击立即保存")}">${storageBlocked ? "写入已锁定" : "已保存"}</button>
     </nav>`;
@@ -530,47 +531,7 @@ export function createApp() {
     return `<div class="notice ${storageBlocked ? "danger" : "warning"}" role="alert"><div>${esc(loadWarning)}</div><div class="notice-actions">${storageBlocked ? `<button class="btn btn-sm btn-primary" data-action="import-backup">从备份恢复</button>` : ""}<button class="btn btn-sm" data-action="dismiss-warning">知道了</button></div></div>`;
   }
   function renderHome(): string {
-    const banks = activeBanks(vault);
-    const allQuestions = banks.flatMap(activeQuestions);
-    const activeQuestionIds = new Set(allQuestions.map((q) => q.uid));
-    const averageMastered = [...activeQuestionIds].filter((uid) => vault.mastery[uid]?.state === "mastered").length;
-    const completed = vault.history.length;
-    const totalStudy = vault.history.reduce((sum, h) => sum + h.studyMs, 0);
-    let html = `${warningHtml()}<section class="hero-panel">
-      <div><span class="eyebrow">QUESTION LIBRARY</span><h1>把不会的，<em>练成会的。</em></h1><div class="hero-actions"><button class="btn btn-primary" data-action="import-markdown">＋ 导入题库</button><button class="btn" data-action="export-backup">备份数据</button></div></div>
-      <div class="hero-stats"><div><strong>${banks.length}</strong><span>题库</span></div><div><strong>${allQuestions.length}</strong><span>题目</span></div><div><strong>${dueAllCount()}</strong><span>今日到期</span></div><div><strong>${completed}</strong><span>已交卷</span></div><small>累计专注 ${formatDuration(totalStudy)} · 已掌握 ${averageMastered} 题</small></div>
-    </section>`;
-    html += `<div class="section-heading"><div><span class="eyebrow">LIBRARY</span><h2>我的题库</h2></div><span class="muted">${banks.length} 个题库</span></div>`;
-    if (banks.length === 0) {
-      html += `<section class="empty-panel"><div class="empty-mark">AQ</div><h3>从第一套题开始</h3><p>导入 Markdown、TXT、JSON 或 Word（.docx）题库。</p><div class="empty-actions"><button class="btn btn-primary" data-action="import-markdown">导入题库</button><button class="btn" data-action="import-backup">恢复备份</button></div><details class="syntax-help"><summary>查看题库格式</summary><pre># 数据结构基础\n\n## Q1 [single] 栈的特点是什么？ {#stack tags=线性结构 difficulty=2}\nA. 先进先出\nB. 后进先出\n**答案：** B\n**解析：** 栈顶删除与插入。</pre></details></section>`;
-    }
-    html += `<div class="bank-grid">${banks.map(bankCard).join("")}</div>`;
-    const trashed = vault.banks.filter((b) => b.deletedAt !== undefined);
-    if (trashed.length) {
-      html += `<details class="trash-section"><summary>回收站 · ${trashed.length} 个题库</summary>${trashed.map((b) => `<div class="list-row"><div><strong>${esc(b.title)}</strong><small>${activeQuestions(b).length} 题 · 删除于 ${esc(stamp(b.deletedAt!))}</small></div><div class="trash-actions"><button class="btn btn-sm btn-primary" type="button" data-action="restore-bank" data-bank="${attr(b.uid)}">恢复</button><button class="btn btn-sm btn-danger" type="button" data-action="purge-bank" data-bank="${attr(b.uid)}">${actionGlyph("trash")}彻底删除</button></div></div>`).join("")}</details>`;
-    }
-    return html;
-  }
-  function bankCard(bank: StoredBank): string {
-    const qs = activeQuestions(bank);
-    const mastered = qs.filter((q) => vault.mastery[q.uid]?.state === "mastered").length;
-    const wrong = qs.filter((q) => vault.mastery[q.uid]?.state === "review").length;
-    const starred = qs.filter((q) => vault.stars[q.uid]).length;
-    const draft = vault.activeDrafts[bank.uid];
-    const due = dueForBank(bank).length;
-    const pct = qs.length ? Math.round((mastered / qs.length) * 100) : 0;
-    const selectedMode = vault.preferences.savedQuizMode as QuizMode;
-    const modePicker = `<div class="quiz-mode-picker" role="group" aria-label="${draft ? "新一轮答题模式" : "答题模式"}"><span class="quiz-mode-label" aria-hidden="true">${draft ? "新一轮模式" : "答题模式"}</span><div class="quiz-mode-options">${(["instant", "batch"] as QuizMode[]).map((mode) => `<button class="quiz-mode-option${selectedMode === mode ? " active" : ""}" type="button" data-action="set-quiz-mode" data-mode="${mode}" aria-pressed="${selectedMode === mode}">${MODE_CN[mode]}</button>`).join("")}</div></div>`;
-    return `<article class="bank-card">
-      <div class="bank-card-top"><span class="bank-index">${esc((bank.metadata?.version ? `v${bank.metadata.version}` : "LIBRARY"))}</span><div class="card-menu"><button class="icon-btn" type="button" data-action="versions-bank" data-bank="${attr(bank.uid)}" title="版本历史" aria-label="版本历史">${actionGlyph("history")}</button><button class="icon-btn danger-icon-btn" type="button" data-action="delete-bank" data-bank="${attr(bank.uid)}" title="移入回收站" aria-label="移入回收站">${actionGlyph("trash")}</button></div></div>
-      <h3>${esc(bank.title)}</h3>${bank.metadata?.description ? `<p class="bank-desc">${esc(bank.metadata.description)}</p>` : ""}
-      <div class="meta-tags">${(bank.metadata?.tags ?? []).map((t) => `<span>#${esc(t)}</span>`).join("")}</div>
-      <div class="skill-bar" aria-label="掌握进度 ${pct}%"><i style="width:${pct}%"></i></div>
-      <div class="bank-numbers"><span><strong>${qs.length}</strong> 题</span><span><strong>${mastered}</strong> 已掌握</span><span><strong>${wrong}</strong> 待巩固</span><span><strong>${starred}</strong> 收藏</span></div>
-      ${draft ? `<button class="resume-strip" data-action="resume-bank" data-bank="${attr(bank.uid)}"><span>● ${draft.paused ? "已暂停" : "进行中的草稿"} · ${MODE_CN[draft.mode]} · ${draft.currentIndex + 1}/${orderForDraft(vault, draft).length}</span><b>进入本轮 →</b></button>` : ""}
-      <div class="bank-actions"><button class="btn btn-primary" data-action="start-bank" data-bank="${attr(bank.uid)}">${draft ? "重新开始" : "开始刷题"}</button><button class="btn" data-action="training-bank" data-bank="${attr(bank.uid)}">专项训练</button>${due ? `<button class="btn" data-action="review-bank" data-bank="${attr(bank.uid)}">复习 ${due}</button>` : ""}${modePicker}</div>
-      <div class="bank-links"><button data-action="edit-bank" data-bank="${attr(bank.uid)}">编辑题库</button><button data-action="export-bank" data-bank="${attr(bank.uid)}">导出 Markdown</button><button data-action="versions-bank" data-bank="${attr(bank.uid)}">历史 ${vault.versions[bank.uid]?.length ?? 0}</button></div>
-    </article>`;
+    return renderHomeView({ vault, warning: warningHtml(), dueAllCount, dueForBank, esc, attr, formatDuration, stamp });
   }
 
   function studyNavigatorHtml(questions: StoredQuestion[], draft: { currentIndex: number; answers: Vault["activeDrafts"][string]["answers"]; paused: boolean }): string {
@@ -587,11 +548,18 @@ export function createApp() {
     if (end < total) html += `<button class="nav-group" type="button" data-action="jump-question" data-index="${end}" aria-label="下一小题组，第 ${end + 1} 题"${locked}>后一组 ›</button>`;
     return html;
   }
+  function studyShortcutsText(q: StoredQuestion): string {
+    const meta = questionTypeMeta(q.type);
+    if (meta.input === "single" || meta.input === "multi" || meta.input === "truefalse" || q.type === "code") {
+      return "<kbd>A–Z</kbd>/<kbd>1–9</kbd> 选择 · <kbd>←</kbd>/<kbd>→</kbd> 切题 · <kbd>Ctrl+Enter</kbd> 确认并进入下一题 · <kbd>Shift</kbd>+<kbd>F</kbd> 收藏";
+    }
+    return "<kbd>←</kbd>/<kbd>→</kbd> 切题 · <kbd>Ctrl+Enter</kbd> 提交并进入下一题 · <kbd>Shift</kbd>+<kbd>F</kbd> 收藏";
+  }
   function studyMainHtml(draft: NonNullable<ReturnType<typeof currentDraft>>, questions: StoredQuestion[], q: StoredQuestion, ans: AnswerState, revealed: boolean, paused: boolean): string {
     return `<div class="study-toolbar"><span>第 <b>${draft.currentIndex + 1}</b> / ${questions.length} 题</span><span class="muted">${draft.mode === "instant" ? "作答后立即揭示并记录" : "先完成整套，交卷后统一揭示与统计"}</span>${paused ? `<span class="pill warning">草稿已暂停 · 答案已保留</span>` : ""}</div>
       <div class="study-card-slot">${studyCardHtml(draft, q, ans, revealed)}</div>
       <div class="study-footer"><button class="btn" data-action="prev-question" ${paused || draft.currentIndex === 0 ? "disabled" : ""}>← 上一题</button><div><button class="btn btn-primary" data-action="next-question" ${paused || draft.currentIndex >= questions.length - 1 ? "disabled" : ""}>下一题 →</button></div></div>
-      <p class="study-shortcuts muted" aria-label="键盘快捷操作">${paused ? "已暂停 · 计时、作答与切题均已冻结。点击「继续计时并作答」后恢复。" : "<kbd>A–Z</kbd>/<kbd>1–9</kbd> 选择 · <kbd>←</kbd>/<kbd>→</kbd> 切题 · <kbd>Ctrl+Enter</kbd> 确认并进入下一题 · <kbd>Shift</kbd>+<kbd>F</kbd> 收藏"}</p>`;
+      <p class="study-shortcuts muted" aria-label="键盘快捷操作">${paused ? "已暂停 · 计时、作答与切题均已冻结。点击「继续计时并作答」后恢复。" : studyShortcutsText(q)}</p>`;
   }
   function pausedStudyHtml(): string {
     return `<div class="paused-panel" role="status" aria-label="本轮已暂停">
@@ -649,7 +617,7 @@ export function createApp() {
       <aside class="study-side"><div class="side-top"><button class="text-back" data-action="nav" data-view="home">← 全部题库</button><span class="eyebrow">${esc(SOURCE_CN[draft.source])} / ${esc(MODE_CN[draft.mode])}</span><h2>${esc(bank.title)}</h2></div>
         <div class="timer-block"><div class="timer-label"><span>${paused ? "已暂停计时" : "本轮用时"}</span><span class="timer-dot${paused ? "" : " live"}"></span></div><strong id="study-timer">${formatDuration(elapsedMs(draft, now))}</strong><small>有效学习 <span id="study-study-timer">${formatDuration(studyMs(draft, now, foreground()))}</span></small></div>
         <div class="side-progress"><div><span>进度</span><b>${answeredCount} / ${questions.length} 已作答</b></div><div class="skill-bar"><i style="width:${questions.length ? answeredCount / questions.length * 100 : 0}%"></i></div></div>
-        <div class="q-navigator">${studyNavigatorHtml(questions, draft)}</div>
+        <details class="study-questions"><summary>题号 <span>${draft.currentIndex + 1} / ${questions.length}</span></summary><div class="q-navigator">${studyNavigatorHtml(questions, draft)}</div></details>
         <div class="side-actions"><button class="btn" data-action="toggle-pause">${paused ? "▶ 继续计时" : "Ⅱ 暂停"}</button><button class="btn btn-primary" data-action="finish-open">交卷 / 结束</button><button class="btn btn-danger" data-action="discard-draft" data-bank="${attr(bank.uid)}">${actionGlyph("dismiss")}放弃本轮</button></div>
         ${vault.undoDrafts[bank.uid] ? `<div class="undo-draft-actions"><button class="text-back" data-action="restore-undo" data-bank="${attr(bank.uid)}">↶ 恢复上一轮草稿</button><button class="btn btn-sm" data-action="discard-undo" data-bank="${attr(bank.uid)}">清除上一轮</button></div>` : ""}
       </aside>
@@ -685,6 +653,7 @@ export function createApp() {
     const answeredCount = questions.filter((item) => questionAnswered(item, draft.answers[item.uid])).length;
     const progressText = progress.querySelector("b"); if (progressText) progressText.textContent = `${answeredCount} / ${questions.length} 已作答`;
     const progressBar = progress.querySelector<HTMLElement>(".skill-bar i"); if (progressBar) progressBar.style.width = `${questions.length ? answeredCount / questions.length * 100 : 0}%`;
+    const shortcuts = main.querySelector<HTMLElement>(".study-shortcuts"); if (shortcuts) shortcuts.innerHTML = studyShortcutsText(q);
     mountEditorDecorations();
     let target: HTMLElement | null = null;
     if (focus === "stem") target = slot.querySelector<HTMLElement>(".question-stem");
@@ -695,28 +664,9 @@ export function createApp() {
   }
 
   function renderReview(): string {
-    const now = Date.now(); const bankMap = new Map(activeBanks(vault).map((b) => [b.uid, b]));
-    const all = dueRecords(Object.values(vault.mastery), now).filter((m) => {
-      const b = bankMap.get(m.bankUid); return b && activeQuestions(b).some((q) => q.uid === m.questionUid);
-    });
-    const pageSize = vault.preferences.reviewPageSize || 8;
-    const pages = Math.max(1, Math.ceil(all.length / pageSize)); if (reviewPage >= pages) reviewPage = pages - 1;
-    const pageRows = all.slice(reviewPage * pageSize, (reviewPage + 1) * pageSize);
-    const byBank = new Map<string, number>(); for (const row of all) byBank.set(row.bankUid, (byBank.get(row.bankUid) ?? 0) + 1);
-    let html = `<section class="page-heading"><div><span class="eyebrow">SPACED REVIEW</span><h1>今日复习</h1><p>到期题目与需要回访的错题集中在这里。</p></div><div class="big-count"><strong>${all.length}</strong><span>道今日到期</span></div></section>`;
-    if (all.length) {
-      html += `<div class="review-launches">${[...byBank].map(([uid, n]) => `<button class="btn btn-primary" data-action="review-bank" data-bank="${attr(uid)}">复习《${esc(bankMap.get(uid)?.title ?? "")}》 · ${n} 题</button>`).join("")}</div>`;
-    }
-    if (!all.length) html += `<section class="empty-panel"><div class="empty-mark">✓</div><h3>今天没有到期题目</h3><button class="btn" data-action="nav" data-view="home">去刷题</button></section>`;
-    html += `<div class="review-list">${pageRows.map((m) => {
-      const b = bankMap.get(m.bankUid)!; const q = activeQuestions(b).find((x) => x.uid === m.questionUid)!;
-      return `<article class="review-row"><div class="review-meta"><span class="pill">${esc(b.title)}</span><span class="pill ${m.state === "mastered" ? "success" : "warning"}">${m.state === "mastered" ? "已掌握" : "待复习"}</span><span>下次 ${esc(m.nextReviewDate)}</span><span>累计答错 ${m.wrongCount}</span><button class="icon-btn${vault.stars[q.uid] ? " starred" : ""}" data-action="toggle-star" data-uid="${attr(q.uid)}" title="收藏" aria-label="${vault.stars[q.uid] ? "取消收藏" : "收藏"}">${vault.stars[q.uid] ? "★" : "☆"}</button></div>
-        <div class="review-stem">${esc(q.stem.slice(0, 180))}${q.stem.length > 180 ? "…" : ""}</div>
-        <details><summary>查看题目与掌握备注</summary><div class="review-detail">${renderQuestionCard(q, "", true, { mode: "batch", starred: !!vault.stars[q.uid], uid: q.uid, assessmentTarget: "none" })}<div class="review-fields"><label>错因<select data-review-field="errorCause" data-uid="${attr(q.uid)}"><option value="">未标注</option>${ERROR_CAUSES.filter(Boolean).map((c) => `<option value="${attr(c)}"${m.errorCause === c ? " selected" : ""}>${esc(c)}</option>`).join("")}</select></label><label>复盘备注<textarea rows="3" data-review-field="notes" data-uid="${attr(q.uid)}" placeholder="写下容易混淆的条件、下次提醒…">${esc(m.notes)}</textarea></label><button class="btn btn-sm" data-action="start-one-review" data-bank="${attr(b.uid)}" data-uid="${attr(q.uid)}">单题再练</button></div></div></details>
-      </article>`;
-    }).join("")}</div>`;
-    if (pages > 1) html += `<div class="pager"><button class="btn btn-sm" data-action="review-page" data-page="${reviewPage - 1}" ${reviewPage === 0 ? "disabled" : ""}>上一页</button><span>第 ${reviewPage + 1} / ${pages} 页</span><button class="btn btn-sm" data-action="review-page" data-page="${reviewPage + 1}" ${reviewPage >= pages - 1 ? "disabled" : ""}>下一页</button></div>`;
-    return html;
+    const result = renderReviewView(vault, reviewPage, esc, attr);
+    reviewPage = result.page;
+    return result.html;
   }
 
   function historyScoreHtml(r: CompletionRecord): string {
@@ -806,12 +756,7 @@ export function createApp() {
           <span class="result-answer-chevron" aria-hidden="true">${expanded ? "收起 ↑" : "展开 ↓"}</span>
         </button>`;
       if (expanded) {
-        const pseudo: Question = {
-          id: row.number, type: row.type, stem: row.stem, choices: row.choices, answer: row.correctAnswer, explanation: row.explanation,
-          ...(row.referenceStatus ? { referenceStatus: row.referenceStatus } : {}),
-          ...(row.subjective ? { subjective: row.subjective } : {}),
-        };
-        html += `<div class="result-answer-body" id="${bodyId}">${renderQuestionCard(pseudo, row.userAnswer, true, { mode: "instant", starred: !!vault.stars[row.questionUid], uid: row.questionUid, selfAssessment: row.selfAssessment, subjective: row.subjectiveAnswer, assessmentTarget: "record", recordId: r.id })}</div>`;
+        html += resultAnswerBodyHtml(row, r.id, bodyId);
       }
       html += "</article>";
     }
@@ -820,33 +765,17 @@ export function createApp() {
     return html;
   }
 
+  function resultAnswerBodyHtml(row: CompletionRecord["answers"][number], recordId: string, bodyId: string): string {
+    const pseudo: Question = {
+      id: row.number, type: row.type, stem: row.stem, choices: row.choices, answer: row.correctAnswer, explanation: row.explanation,
+      ...(row.referenceStatus ? { referenceStatus: row.referenceStatus } : {}),
+      ...(row.subjective ? { subjective: row.subjective } : {}),
+    };
+    return `<div class="result-answer-body" id="${bodyId}">${renderQuestionCard(pseudo, row.userAnswer, true, { mode: "instant", starred: !!vault.stars[row.questionUid], uid: row.questionUid, selfAssessment: row.selfAssessment, subjective: row.subjectiveAnswer, assessmentTarget: "record", recordId })}</div>`;
+  }
+
   function renderSettings(): string {
-    const ed = vault.preferences.editor ?? DEFAULT_EDITOR_SETTINGS;
-    const dataSize = JSON.stringify(vault).length;
-    return `${warningHtml()}<section class="page-heading"><div><span class="eyebrow">SETTINGS</span><h1>数据与设置</h1></div></section>
-      <div class="settings-grid"><section class="settings-card"><span class="eyebrow">BACKUP</span><h2>备份与恢复</h2><dl class="facts"><div><dt>存储占用</dt><dd>${(dataSize / 1024).toFixed(1)} KB</dd></div><div><dt>当前状态</dt><dd>${storageBlocked ? "数据异常 · 写入锁定" : saveStatus === "saved" ? "已保存" : saveStatus === "error" ? esc(saveError) : "保存中"}</dd></div></dl><div class="card-actions"><button class="btn btn-primary" data-action="export-backup">导出备份</button><button class="btn" data-action="import-backup">从备份恢复</button><button class="btn" data-action="save-now">立即保存</button></div></section>
-      <section class="settings-card"><span class="eyebrow">APPEARANCE</span><h2>阅读与输入</h2><div class="form-grid two"><label>界面主题<select data-setting="theme"><option value="light"${vault.preferences.theme === "light" ? " selected" : ""}>浅色 · 纸面</option><option value="dark"${vault.preferences.theme === "dark" ? " selected" : ""}>深色 · 夜读</option></select></label><label>每天复习列表条数<input type="number" min="1" max="50" data-setting="reviewPageSize" value="${vault.preferences.reviewPageSize}"></label><label>编辑器字号（11–28）<input type="number" min="11" max="28" data-setting="editor.fontSize" value="${ed.fontSize}"></label><label>Tab 宽度<select data-setting="editor.tabSize">${[2, 4, 8].map((size) => `<option value="${size}"${ed.tabSize === size ? " selected" : ""}>${size} 个空格</option>`).join("")}</select></label></div><div class="toggle-grid">${checkSetting("editor.lineNumbers", "行号", ed.lineNumbers)}${checkSetting("editor.autoIndent", "自动缩进", ed.autoIndent)}${checkSetting("editor.bracketPairs", "括号配对", ed.bracketPairs)}${checkSetting("editor.currentLine", "当前行提示", ed.currentLine)}${checkSetting("editor.wordWrap", "自动换行", ed.wordWrap)}</div></section>
-      <section class="settings-card wide"><span class="eyebrow">SCHEDULE</span><h2>复习节奏</h2><p>答错次日复习；连续答对按 1 / 3 / 7 / 14 天安排，连续答对四次后标记为已掌握。主观题与编程题通过自评安排复习。</p><div class="schedule-track">${[1, 3, 7, 14].map((d, i) => `<div><b>${d}</b><span>DAY · 连续答对 ${i + 1} 次</span></div>`).join("")}</div></section>
-      <section class="settings-card wide settings-about-entry" aria-labelledby="settings-about-title"><div class="about-entry-copy"><h2 id="settings-about-title">关于</h2><p>版本信息与项目地址</p></div><div class="about-entry-actions"><span class="about-entry-version">当前版本 <b>v${esc(ABOUT.version)}</b></span><button class="btn" type="button" data-action="open-about">查看关于 <span aria-hidden="true">↗</span></button></div></section></div>`;
-  }
-  function renderAbout(): string {
-    const highlights = ABOUT.highlights.map((item, index) => `<li><span class="about-highlight-index">${String(index + 1).padStart(2, "0")} / HIGHLIGHTS</span><strong>${esc(item.title)}</strong><p>${esc(item.text)}</p></li>`).join("");
-    return `<div class="modal-backdrop"><section class="modal-card about-card" role="dialog" aria-modal="true" aria-labelledby="about-title" tabindex="-1">
-      <button class="modal-x" type="button" data-action="close-dialog" aria-label="关闭关于">×</button>
-      <header class="about-hero"><div class="about-seal" aria-hidden="true"><span>AQ</span><i>STUDY DESK</i></div><div><span class="eyebrow">ABOUT · STUDY QUESTIONS</span><h2 id="about-title">${esc(ABOUT.title)}</h2><p class="about-subtitle">把题库变成自己的学习节奏。</p></div></header>
-      <div class="about-body">
-        <p class="about-intro">${esc(ABOUT.intro)}</p>
-        <ul class="about-highlights" aria-label="项目亮点">${highlights}</ul>
-        <dl class="about-meta">
-          <div><dt>当前版本 · VERSION</dt><dd><span class="about-version" id="about-version">v${esc(ABOUT.version)}</span></dd></div>
-          <div class="about-repo"><dt>项目地址 · GITHUB</dt><dd><button type="button" class="about-repo-link" id="about-repository-link" data-action="open-repository">${esc(ABOUT.repositoryUrl)}<span aria-hidden="true"> ↗</span></button></dd></div>
-        </dl>
-        <div class="about-actions"><button class="btn btn-primary" type="button" data-action="open-repository">前往 GitHub <span aria-hidden="true">↗</span></button><button class="btn" type="button" data-action="copy-repository-url">复制仓库地址</button><button class="btn about-close-btn" type="button" data-action="close-dialog">关闭</button></div>
-      </div>
-    </section></div>`;
-  }
-  function checkSetting(path: string, label: string, checked: boolean): string {
-    return `<label class="check-label"><input type="checkbox" data-setting="${path}"${checked ? " checked" : ""}><span>${esc(label)}</span></label>`;
+    return renderSettingsView({ warning: warningHtml(), vault, dataSize: cachedVaultSize, storageBlocked, saveStatus, saveError, about: ABOUT, esc });
   }
 
   function renderEditor(): string {
@@ -862,13 +791,16 @@ export function createApp() {
         ${qs.map((q, i) => `<article class="editor-q"><span class="editor-num">${String(i + 1).padStart(2, "0")}</span><div><div class="editor-q-meta"><span class="question-type-tag ${attr(q.type)}">Q${esc(q.id)} · ${esc(TYPE_CN[q.type] || questionTypeMeta(q.type).label)}</span>${q.referenceStatus === "missing" ? `<span class="pill">无参考答案 · 自评</span>` : ""}${q.meta?.difficulty ? `<span class="pill">难度 ${q.meta.difficulty}</span>` : ""}${q.meta?.chapter ? `<span class="pill">${esc(q.meta.chapter)}</span>` : ""}${(q.meta?.tags ?? []).map((t) => `<span class="pill">#${esc(t)}</span>`).join("")}</div><p>${esc(q.stem.replace(/\s+/g, " ").slice(0, 160))}${q.stem.length > 160 ? "…" : ""}</p></div><div class="editor-q-actions"><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="上移">↑</button><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="1" ${i === qs.length - 1 ? "disabled" : ""} aria-label="下移">↓</button><button class="btn btn-sm" data-action="edit-question" data-uid="${attr(q.uid)}">编辑</button><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="delete-question" data-uid="${attr(q.uid)}" title="删除 Q${esc(q.id)}" aria-label="删除 Q${esc(q.id)}">${actionGlyph("trash")}</button></div></article>`).join("")}</section>`;
   }
 
-  function renderStandardImportGuide(): string {
+  function guidePreviewInnerHtml(): string {
     const activePreview = guidePreview === "spec"
       ? { title: "题目 MD 规范", text: FORMAT_SPEC_TEXT }
       : guidePreview === "prompt" ? { title: "转换提示词", text: buildAiConversionPrompt() } : null;
-    const previewHtml = activePreview
+    return activePreview
       ? `<div class="standard-preview-head"><strong>${esc(activePreview.title)}</strong><span>${activePreview.text.length.toLocaleString("zh-CN")} 字符 · 可滚动查看</span></div><pre class="standard-preview-text" tabindex="0" aria-label="${attr(activePreview.title)}预览">${esc(activePreview.text)}</pre>`
       : `<div class="standard-preview-empty"><strong>格式参考</strong><ul><li>题目 MD 规范与 13 种题型</li><li>转换提示词（含规范与输出要求）</li></ul><p>需要时可复制提示词整理题目，再回来粘贴导入。</p></div>`;
+  }
+  function renderStandardImportGuide(): string {
+    const previewHtml = guidePreviewInnerHtml();
     return `<section class="standard-import" aria-labelledby="standard-import-title">
       <div class="standard-import-main">
         <span class="standard-kicker"><i aria-hidden="true"></i> IMPORT · 导入题库</span>
@@ -891,7 +823,7 @@ export function createApp() {
           <p>下载题目规范，或复制提示词整理题目格式。</p>
         </div>
         <div class="standard-primary-actions">
-          <button class="btn btn-primary" data-action="copy-ai-prompt">⧉ 复制转换提示词</button>
+          <button class="btn" data-action="copy-ai-prompt">⧉ 复制转换提示词</button>
           <button class="btn" data-action="download-format-spec">↓ 下载题目 MD 规范</button>
         </div>
         <div class="standard-secondary-actions">
@@ -907,7 +839,7 @@ export function createApp() {
   function renderImportWorkspace(): string {
     const ws = importWs;
     if (!showAdvancedImport) return renderStandardImportGuide();
-    const header = `<section class="page-heading import-heading"><div><span class="eyebrow">ADVANCED IMPORT · 高级导入</span><h1>导入、校对，再入库。</h1><p>识别结果可逐条修改、确认或忽略，确认后写入题库。</p></div><div class="import-head-actions"><button class="btn btn-primary" data-action="import-pick-file">＋ 选择资料</button><button class="btn" data-action="import-new-session">新建导入任务</button><button class="btn" data-action="import-hide-advanced">返回快速导入</button></div></section>`;
+    const header = `<section class="page-heading import-heading"><div><span class="eyebrow">ADVANCED IMPORT · 高级导入</span><h1>导入、校对，再入库。</h1><p>识别结果可逐条修改、确认或忽略，确认后写入题库。导入草稿单独保存在本机，不包含在题库备份中。</p></div><div class="import-head-actions"><button class="btn btn-primary" data-action="import-pick-file">＋ 选择资料</button><button class="btn" data-action="import-new-session">新建导入任务</button><button class="btn" data-action="import-hide-advanced">返回快速导入</button></div></section>`;
     const notices = `${importError ? `<div class="notice danger" role="alert"><div>${esc(importError)}</div></div>` : ""}${importNotice ? `<div class="notice success" role="status">${esc(importNotice)}</div>` : ""}`;
     if (!ws) return `${header}${notices}<section class="empty-panel"><h3>正在准备导入工作区…</h3></section>`;
     const session = ws.activeSessionId ? ws.session(ws.activeSessionId) : undefined;
@@ -991,10 +923,6 @@ export function createApp() {
       <label class="full-label">标签（逗号或空格分隔）<input id="qf-tags" value="${attr(state.tags)}" placeholder="线性结构, 高频"></label>
       <div class="modal-actions"><button class="btn" data-action="close-dialog">取消</button><button class="btn btn-primary" data-action="save-question">保存题目</button></div></section></div>`;
   }
-  function renderConfirm(state: ConfirmState): string {
-    return `<div class="modal-backdrop"><section class="modal-card ${state.html.includes("list-row") ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${attr(state.title)}"><button class="modal-x" data-action="close-confirm" aria-label="关闭">×</button><span class="eyebrow">CONFIRM / REVIEW</span><h2>${esc(state.title)}</h2><div class="confirm-body">${state.html}</div><div class="modal-actions"><button class="btn" data-action="close-confirm">取消 / 返回</button><button class="btn ${state.danger ? "btn-danger" : "btn-primary"}" data-action="confirm-accept">${esc(state.confirmLabel)}</button></div></section></div>`;
-  }
-
   function editorSettings(): EditorSettings {
     return { ...DEFAULT_EDITOR_SETTINGS, ...(vault.preferences.editor ?? {}) };
   }
@@ -1111,10 +1039,11 @@ export function createApp() {
     else if (view === "import") body = renderImportWorkspace();
     else body = renderEditor();
     let overlay = "";
-    if (confirm) overlay += renderConfirm(confirm);
+    if (confirm) overlay += renderConfirmOverlay(confirm, esc, attr);
+    if (keyboardHelpOpen) overlay += renderKeyboardHelpOverlay(view);
     if (dialog?.kind === "import") overlay += renderImport(dialog);
     else if (dialog?.kind === "training") overlay += renderTraining(dialog);
-    else if (dialog?.kind === "about") overlay += renderAbout();
+    else if (dialog?.kind === "about") overlay += renderAboutView(ABOUT, esc);
     else if (dialog && "stem" in dialog) overlay += renderQuestionForm(dialog);
     root.innerHTML = navHtml() + `<div class="view view-${view}">${body}</div>` + overlay;
     if (view === "history" && historyManaging) {
@@ -1134,7 +1063,7 @@ export function createApp() {
       root.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
     }
     const label = view === "study" || view === "editor" ? pickBank(selectedBankUid)?.title : view === "result" ? "学习报告" : undefined;
-    if (titleContext) titleContext.textContent = label ? `/ ${label}` : "";
+    if (titleContext) titleContext.textContent = label ?? "";
     updateSaveBadge();
     if (dialog?.kind === "training") updateTrainingPreview();
     if (view === "study" && currentDraft()) {
@@ -1308,11 +1237,16 @@ export function createApp() {
   async function handleAction(action: string, el: HTMLElement) {
     const bankUid = el.dataset.bank ?? null;
     switch (action) {
+      case "close-keyboard-help": keyboardHelpOpen = false; render(); return;
+      case "toggle-home-stats": {
+        const expanded = el.getAttribute("aria-expanded") !== "true";
+        el.setAttribute("aria-expanded", String(expanded));
+        return;
+      }
       case "toggle-theme":
         vault.preferences.theme = vault.preferences.theme === "dark" ? "light" : "dark"; changed(); applyTheme(); updateThemeIconOnly(); return;
       case "window-minimize": void minimizeWindow(); return;
       case "window-toggle-maximize": void toggleMaximizeWindow(); return;
-      case "window-close": if (await requestClose()) void closeWindow(); return;
       case "home": case "nav": {
         const target = action === "home" ? "home" : (el.dataset.view as View | undefined);
         if (target === "import") { await openImportCenter(); return; }
@@ -1336,7 +1270,18 @@ export function createApp() {
       case "toggle-guide-preview": {
         const next = el.dataset.guide === "prompt" ? "prompt" : "spec";
         guidePreview = guidePreview === next ? null : next;
-        render(); return;
+        const previewBox = root.querySelector<HTMLElement>(".standard-preview");
+        if (previewBox) {
+          previewBox.innerHTML = guidePreviewInnerHtml();
+          for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-action="toggle-guide-preview"]')) {
+            const active = btn.dataset.guide === guidePreview;
+            btn.classList.toggle("btn-primary", active);
+            btn.setAttribute("aria-pressed", String(active));
+          }
+        } else {
+          render();
+        }
+        return;
       }
       case "copy-ai-prompt": {
         const copied = await copyTextToClipboard(
@@ -1704,8 +1649,18 @@ export function createApp() {
         if (!uid || !Number.isInteger(index)) return;
         const expanded = expandedResults.has(uid);
         if (expanded) expandedResults.delete(uid); else expandedResults.add(uid);
-        pendingFocusSelector = `[data-action="toggle-result-answer"][data-index="${index}"]`;
-        render();
+        const record = vault.history.find((item) => item.id === lastRecordId);
+        const row = record?.answers[index];
+        const article = root.querySelector<HTMLElement>(`.result-answer[data-result-index="${index}"]`);
+        if (!record || !row || !article) return;
+        const bodyId = `result-answer-body-${index}`;
+        if (expanded) article.querySelector(`#${bodyId}`)?.remove();
+        else article.insertAdjacentHTML("beforeend", resultAnswerBodyHtml(row, record.id, bodyId));
+        article.classList.toggle("is-expanded", !expanded);
+        const toggle = article.querySelector<HTMLButtonElement>(".result-answer-toggle");
+        toggle?.setAttribute("aria-expanded", String(!expanded));
+        const chevron = article.querySelector<HTMLElement>(".result-answer-chevron");
+        if (chevron) chevron.textContent = expanded ? "展开 ↓" : "收起 ↑";
         announce(expanded ? `第 ${index + 1} 题已收起` : `第 ${index + 1} 题已展开题干、你的作答与参考解析`);
         return;
       }
@@ -1775,12 +1730,21 @@ export function createApp() {
         const nowStarred = !!vault.stars[uid];
         announce(nowStarred ? "已收藏当前题目" : "已取消收藏当前题目");
         if (view === "study") { refreshStudy("none"); root.querySelector<HTMLElement>('[data-action="toggle-star"]')?.focus(); }
+        else if (view === "review") {
+          for (const btn of root.querySelectorAll<HTMLButtonElement>(`[data-action="toggle-star"][data-uid="${CSS.escape(uid)}"]`)) {
+            btn.classList.toggle("starred", nowStarred);
+            btn.textContent = nowStarred ? "★" : "☆";
+            btn.setAttribute("aria-pressed", String(nowStarred));
+            btn.setAttribute("aria-label", nowStarred ? "取消收藏" : "收藏");
+          }
+        }
         else render();
         return;
       }
       case "prev-question": markInteraction(); moveQuestion(-1); return;
       case "next-question": markInteraction(); moveQuestion(1); return;
       case "jump-question": markInteraction(); checkpointCurrent(); {
+        el.closest(".study-questions")?.removeAttribute("open");
         const draft = currentDraft(); const index = Number(el.dataset.index); if (draft && !draft.paused && Number.isInteger(index) && index >= 0 && index < orderForDraft(vault, draft).length) { draft.currentIndex = index; draft.updatedAt = Date.now(); changed(0); refreshStudy("stem"); }
       } return;
       case "toggle-pause": {
@@ -1910,7 +1874,7 @@ export function createApp() {
       bank.metadata = metadata;
     }
     bank.updatedAt = Date.now(); changed(500);
-    if (field === "title" && titleContext) titleContext.textContent = `/ ${bank.title}`;
+    if (field === "title" && titleContext) titleContext.textContent = bank.title;
   }
   function handleInput(event: Event) {
     const target = event.target as HTMLElement | null; if (!target) return;
@@ -2008,9 +1972,13 @@ export function createApp() {
     }
   }
   function handleKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && keyboardHelpOpen) { event.preventDefault(); keyboardHelpOpen = false; render(); return; }
     if (event.key === "Escape" && (dialog || confirm)) { event.preventDefault(); closeDialog(); render(); return; }
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (dialog || confirm) return;
+    if (dialog || confirm || keyboardHelpOpen) return;
+    if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditableTarget(target)) {
+      event.preventDefault(); keyboardHelpOpen = true; render(); root.querySelector<HTMLElement>(".keyboard-help-card")?.focus(); return;
+    }
     const pausedDraft = view === "study" ? currentDraft() : undefined;
     if (pausedDraft?.paused) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === "Enter") {
@@ -2105,6 +2073,7 @@ export function createApp() {
       const target = event.target as Element | null; if (!target || typeof target.closest !== "function") return;
       const el = target.closest<HTMLElement>("[data-action]"); if (!el) return;
       const action = el.dataset.action; if (!action) return;
+      if (action === "close-keyboard-help" && el.classList.contains("keyboard-help-backdrop") && event.target instanceof Element && event.target.closest("[data-stop-close]")) return;
       event.preventDefault();
       if (action === "window-close") { void closeWindow(); return; }
       void handleAction(action, el).catch((err) => toast(`操作失败：${err instanceof Error ? err.message : String(err)}`));
@@ -2132,10 +2101,10 @@ export function createApp() {
   }
 
   async function init() {
-    root.innerHTML = `<section class="empty-panel loading-panel"><div class="empty-mark">AQ</div><h3>正在加载学习数据…</h3></section>`;
+    root.innerHTML = `<section class="empty-panel loading-panel"><div class="empty-mark">SQ</div><h3>正在加载学习数据…</h3></section>`;
     try { await initDesktopChrome(); } catch { /* 普通浏览器预览没有原生窗口装饰 */ }
     const loaded = await loadVaultState(Date.now());
-    vault = loaded.vault; storageBlocked = loaded.source === "blocked"; loadWarning = loaded.warning ?? "";
+    vault = loaded.vault; cachedVaultSize = JSON.stringify(vault).length; storageBlocked = loaded.source === "blocked"; loadWarning = loaded.warning ?? "";
     if (storageBlocked) saveStatus = "error";
     reviewPage = 0; historyPage = 0;
     const active = activeBanks(vault);

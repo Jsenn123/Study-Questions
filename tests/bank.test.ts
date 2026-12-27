@@ -37,10 +37,14 @@ function makeQ(over: Partial<Question>): Question {
 describe("parseBank / 示例题库", () => {
   const bank = parseBank(sampleText);
 
-  it("解析标题与全部 9 道题", () => {
+  it("解析标题与全部 15 道题", () => {
     expect(bank.title).toBe("示例题库");
-    expect(bank.questions).toHaveLength(9);
-    expect(bank.questions.map((q) => q.id)).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    expect(bank.questions).toHaveLength(15);
+    expect(bank.questions.map((q) => q.id)).toEqual(Array.from({ length: 15 }, (_, i) => String(i + 1)));
+  });
+
+  it("严格解析时示例题库没有错误或警告", () => {
+    expect(parseBankDetailed(sampleText).diagnostics).toEqual([]);
   });
 
   it("识别全部 13 种题型及别名：旧 7 类顺序不变，六类主观题追加在后", () => {
@@ -54,6 +58,12 @@ describe("parseBank / 示例题库", () => {
       "code",
       "codefill",
       "programming",
+      "short_answer",
+      "essay",
+      "application",
+      "calculation",
+      "case_analysis",
+      "term_explanation",
     ]);
     expect(TYPE_MAP["单选"]).toBe("single");
     expect(TYPE_MAP["代码选择"]).toBe("code");
@@ -117,7 +127,7 @@ describe("parseBank / 示例题库", () => {
   it("填空题保留题干全部正文与标准答案", () => {
     const q4 = bank.questions[3]!;
     expect(q4.stem).toContain("创建一个空字典可以写作 ___");
-    expect(q4.answer).toBe("{} | dict()");
+    expect(q4.answer).toBe("{}/dict()");
     expect(q4.choices).toEqual([]);
 
     const q6 = bank.questions[5]!;
@@ -192,6 +202,18 @@ describe("parseBank / 真实 188 题题库", () => {
 });
 
 describe("parseQBlock 边界", () => {
+  it("主观题在 JSON 未提供 stem 时读取结构块前的外层正文", () => {
+    const parsed = parseBankDetailed(`# 主观题\n\n## Q1 [简答题]\n\n请解释事务隔离级别。\n\n\`\`\`study-subjective\n{"version":1,"answer":"隔离级别用于控制并发事务影响。"}\n\`\`\``);
+    expect(parsed.bank.questions[0]?.stem).toBe("请解释事务隔离级别。");
+    expect(parsed.diagnostics.filter((item) => item.severity === "error")).toEqual([]);
+  });
+
+  it("主观题在外层正文与 JSON 都有 stem 时采用 JSON 并警告", () => {
+    const parsed = parseBankDetailed(`# 主观题\n\n## Q1 [简答题]\n\n外层题干。\n\n\`\`\`study-subjective\n{"version":1,"stem":"块内题干","answer":"答案"}\n\`\`\``);
+    expect(parsed.bank.questions[0]?.stem).toBe("块内题干");
+    expect(parsed.diagnostics).toContainEqual(expect.objectContaining({ severity: "warning", code: "duplicate-stem" }));
+  });
+
   it("兼容 CRLF、全角标点选项与英文标记", () => {
     const md =
       "# 边界\r\n\r\n## Q01 [single]\r\n题干\r\nA．one\r\nB、two\r\n\r\n**Answer:** B\r\n\r\n**Explanation:**\r\n解析文本\r\n\r\n---\r\n";
@@ -416,7 +438,7 @@ describe("checkAnswer", () => {
 describe("bankStats", () => {
   it("输出总题数与按固定顺序的题型分布", () => {
     expect(bankStats(parseBank(sampleText))).toBe(
-      "9 题 · 单选 1 · 多选 1 · 判断 1 · 填空 3 · 代码选择 1 · 代码填空 1 · 编程 1",
+      "15 题 · 单选 1 · 多选 1 · 判断 1 · 填空 3 · 代码选择 1 · 代码填空 1 · 编程 1 · 简答题 1 · 论述题 1 · 应用题 1 · 计算题 1 · 案例分析题 1 · 术语解释题 1",
     );
     expect(bankStats(null)).toBe("0 题");
     expect(bankStats({ questions: [] })).toBe("0 题");

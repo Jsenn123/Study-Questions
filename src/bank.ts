@@ -205,7 +205,12 @@ function parseStructuredQuestion(header: QuestionHeader, bodyLines: string[], di
     }
     if (block.data) {
       const data = block.data;
-      const stem = typeof data.stem === "string" ? data.stem.trim() : "";
+      const outerStem = bodyLines.slice(0, block.openIndex).join("\n").trim();
+      const jsonStem = typeof data.stem === "string" ? data.stem.trim() : "";
+      const stem = jsonStem || outerStem;
+      if (jsonStem && outerStem) {
+        diagnostics.push({ severity: "warning", code: "duplicate-stem", message: `Q${header.id} 同时在外层正文与 study-subjective 块中提供了题干，已采用块内 stem`, line: startLine });
+      }
       const answer = typeof data.answer === "string" ? data.answer : "";
       const explanation = typeof data.explanation === "string" ? data.explanation : "";
       if (!stem) diagnostics.push({ severity: "error", code: "empty-stem", message: `Q${header.id} 缺少题干`, line: startLine });

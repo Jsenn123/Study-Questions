@@ -133,4 +133,13 @@ describe("renderMd", () => {
     expect(html).not.toContain("%%CODEBLOCK");
     expect(html).not.toContain("%%TABLE");
   });
+
+  it("支持含符号的语言围栏，且行内代码内部不被粗体/斜体误解析", () => {
+    const cpp = renderMd("```c++\nint main() {}\n```");
+    expect(cpp).toContain('<pre><code class="language-c++">');
+    const csharp = renderMd("```c#\nvar x = 1;\n```");
+    expect(csharp).toContain('<pre><code class="language-c#">');
+    const inline = renderMd("`a**b**c` 与 `*raw*`");
+    expect(inline).toBe("<p><code>a**b**c</code> 与 <code>*raw*</code></p>");
+  });
 });

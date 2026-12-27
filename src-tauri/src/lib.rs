@@ -23,7 +23,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
 
 /// 导入题库文本文件的大小上限（字节）。
-const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_IMPORT_FILE_BYTES: u64 = 20 * 1024 * 1024;
 /// 窗口最小尺寸（逻辑像素，与 tauri.conf.json 的 minWidth / minHeight 一致）。
 const MIN_WINDOW_WIDTH: u32 = 720;
 const MIN_WINDOW_HEIGHT: u32 = 560;
@@ -183,10 +183,10 @@ fn read_text_file(path: String) -> Result<String, String> {
     if !metadata.is_file() {
         return Err("所选路径不是文件".to_string());
     }
-    if metadata.len() > MAX_TEXT_FILE_BYTES {
+    if metadata.len() > MAX_IMPORT_FILE_BYTES {
         return Err(format!(
             "文件过大（上限 {} MB）",
-            MAX_TEXT_FILE_BYTES / 1024 / 1024
+            MAX_IMPORT_FILE_BYTES / 1024 / 1024
         ));
     }
     let bytes = fs::read(&file_path).map_err(|err| format!("读取文件失败：{err}"))?;
@@ -196,19 +196,52 @@ fn read_text_file(path: String) -> Result<String, String> {
         .map_err(|_| "文件不是有效的 UTF-8 文本".to_string())
 }
 
-/// 读取待导入资料的原始字节；大小上限 64 MB，解析与校验在隔离的导入层完成。
+/// 读取待导入资料的原始字节；通过原始 IPC 响应传输，避免 JSON 数字数组膨胀。
 #[tauri::command]
-fn read_document_bytes(path: String) -> Result<Vec<u8>, String> {
+fn read_document_bytes(path: String) -> Result<tauri::ipc::Response, String> {
     let file_path = PathBuf::from(&path);
     let metadata = fs::metadata(&file_path).map_err(|err| format!("读取文件失败：{err}"))?;
     if !metadata.is_file() {
         return Err("所选路径不是文件".to_string());
     }
-    const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
-    if metadata.len() > MAX_DOCUMENT_BYTES {
-        return Err(format!("文件过大（上限 {} MB）", MAX_DOCUMENT_BYTES / 1024 / 1024));
+    if metadata.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(format!("文件过大（上限 {} MB）", MAX_IMPORT_FILE_BYTES / 1024 / 1024));
     }
-    fs::read(&file_path).map_err(|err| format!("读取文件失败：{err}"))
+    fs::read(&file_path).map(tauri::ipc::Response::new).map_err(|err| format!("读取文件失败：{err}"))
+}
+
+fn import_workspace_path(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map(|dir| dir.join("import-workspace.json"))
+        .map_err(|err| format!("无法定位应用数据目录：{err}"))
+}
+
+#[tauri::command]
+fn load_import_workspace(app: AppHandle) -> Result<Option<String>, String> {
+    let path = import_workspace_path(&app)?;
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("读取导入草稿失败：{err}")),
+    }
+}
+
+#[tauri::command]
+fn save_import_workspace(app: AppHandle, contents: String) -> Result<(), String> {
+    const MAX_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
+    if contents.len() > MAX_WORKSPACE_BYTES { return Err("导入草稿超过 64 MB 上限，请清理旧任务".to_string()); }
+    let path = import_workspace_path(&app)?;
+    let parent = path.parent().ok_or("应用数据路径无效")?;
+    fs::create_dir_all(parent).map_err(|err| format!("创建导入草稿目录失败：{err}"))?;
+    let sequence = NEXT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".import-workspace.{}.{sequence}.tmp", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, &path)
+    })();
+    if let Err(err) = write_result { let _ = fs::remove_file(&tmp); return Err(format!("保存导入草稿失败：{err}")); }
+    Ok(())
 }
 
 /// 原生写入文本文件（UTF-8）；父目录不存在时自动创建。
@@ -448,7 +481,7 @@ fn save_vault(app: AppHandle, contents: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_text_file, read_document_bytes, write_text_file, load_vault, save_vault, open_repository_url])
+        .invoke_handler(tauri::generate_handler![read_text_file, read_document_bytes, write_text_file, load_import_workspace, save_import_workspace, load_vault, save_vault, open_repository_url])
         .setup(|app| {
             let before = std::time::Instant::now();
             let state_path = app

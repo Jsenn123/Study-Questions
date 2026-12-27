@@ -167,6 +167,8 @@ export interface VaultPreferences {
   lastBankUid: string | null;
   savedQuizMode: QuizMode;
   reviewPageSize: number;
+  /** 上次成功导出完整学习数据备份的时间（epoch 毫秒）。 */
+  lastBackupAt?: number;
   editor: EditorSettings;
   training: Record<string, TrainingConfig>;
 }
