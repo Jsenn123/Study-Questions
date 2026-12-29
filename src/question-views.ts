@@ -16,6 +16,8 @@ export interface QuestionCardOptions {
   /** 自评按钮写回草稿（study）、已完成记录（record）或不显示（none）。 */
   assessmentTarget?: "study" | "record" | "none";
   recordId?: string;
+  /** 乱序或专项训练时当前序号与题库原题号不同，提示「原 Qx」。 */
+  highlightOriginalId?: boolean;
 }
 
 function fmtScore(n: number): string {
@@ -44,11 +46,15 @@ export function renderQuestionCard(
     return renderAssessmentButtons(chosen, studyAction, "");
   };
   const starLabel = opts.starred ? "取消收藏" : "收藏本题";
+  const typeText = TYPE_CN[q.type] || typeLabel(q.type);
+  const origDiff = opts.highlightOriginalId ?? (opts.number !== undefined && String(opts.number) !== String(q.id));
+  const origIdHtml = q.id
+    ? '<span class="question-orig-id' + (origDiff ? " is-different" : "") + '">' + (origDiff ? "原 Q" : "Q") + escapeHtml(q.id) + "</span>"
+    : "";
   let html =
-    '<article class="question-card"><div class="question-head"><span class="question-type-tag ' +
-    escapeAttr(q.type) + '">' + (opts.number ? String(opts.number).padStart(2, "0") + " / " : "") +
-    "Q" + escapeHtml(q.id) + " · " + escapeHtml(TYPE_CN[q.type] || typeLabel(q.type)) +
-    '</span><button class="icon-btn star-btn' + (opts.starred ? " starred" : "") +
+    '<article class="question-card"><div class="question-head"><div class="question-head-meta"><span class="question-type-tag ' +
+    escapeAttr(q.type) + '">' + escapeHtml(typeText) + "</span>" + origIdHtml +
+    '</div><button class="icon-btn star-btn' + (opts.starred ? " starred" : "") +
     '" type="button" data-action="toggle-star" data-uid="' + escapeAttr(uid) +
     '" aria-pressed="' + opts.starred + '" aria-label="' + starLabel + '" title="' + starLabel + '">' +
     (opts.starred ? "★" : "☆") + "</button></div>";

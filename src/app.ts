@@ -25,7 +25,8 @@ import { extractDocx } from "./import/docx";
 import { dueRecords, ERROR_CAUSES } from "./review";
 import type { ErrorCause } from "./review";
 import { isSelfOnlyQuestion, renderQuestionCard } from "./question-views";
-import { escapeAttr, escapeHtml, highlightCode } from "./markdown";
+import { escapeAttr, escapeHtml, highlightCode, plainTextPreview } from "./markdown";
+import sampleBankMd from "../md/sample.md?raw";
 import { encodeVault, loadVaultState, saveVaultState, validateBackupBeforeRestore } from "./vault-store";
 import {
   DEFAULT_EDITOR_SETTINGS, applyEditorKey, clearEditorHistory, createEditorHistory, editorLineAt,
@@ -64,7 +65,7 @@ interface QuestionForm {
   subjectiveJson: string; missing: boolean;
 }
 interface ConfirmState {
-  title: string; html: string; confirmLabel: string; danger?: boolean; run: () => void | Promise<void>;
+  title: string; html: string; confirmLabel: string; danger?: boolean; dismissOnly?: boolean; run: () => void | Promise<void>;
 }
 
 const esc = escapeHtml;
@@ -96,7 +97,11 @@ export function createApp() {
   const expandedResults = new Set<string>();
   const HISTORY_PAGE_SIZE = 10;
   const RESULT_PAGE_SIZE = 6;
-  const NAV_WINDOW = 21;
+  const NAV_CHUNK_SIZE = 100;
+  let navFilterType = "all";
+  let resultFilter: "all" | "wrong" | "unanswered" | "pending" | "starred" = "all";
+  let navDraftId = "";
+  let historySyncing = false;
   let saveStatus: SaveStatus = "saved";
   let saveError = "";
   let storageBlocked = false;
@@ -156,8 +161,13 @@ export function createApp() {
   function applyTheme() {
     const dark = vault.preferences.theme === "dark";
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    const themeColor = dark ? "#13171e" : "#f3efe6";
+    document.getElementById("meta-theme-color")?.setAttribute("content", themeColor);
+    const glyph = dark ? "☀" : "☾";
     const icon = document.getElementById("theme-icon");
-    if (icon) icon.textContent = dark ? "☀" : "☾";
+    if (icon) icon.textContent = glyph;
+    const navIcon = root.querySelector(".nav-theme-icon");
+    if (navIcon) navIcon.textContent = glyph;
   }
   function updateSaveBadge() {
     const badge = document.getElementById("save-status");
@@ -238,7 +248,19 @@ export function createApp() {
     const activeUids = new Set(activeBanks(vault).flatMap((b) => activeQuestions(b).map((q) => q.uid)));
     return dueRecords(Object.values(vault.mastery), Date.now()).filter((m) => activeUids.has(m.questionUid)).length;
   }
-  function setView(next: View) {
+  function syncBrowserHistory(replace = false) {
+    if (isTauriRuntime() || historySyncing || typeof window === "undefined" || !window.history?.pushState) return;
+    const nextHash = view === "home" ? "#/" : `#/${view}`;
+    const state = { view };
+    if (replace) {
+      window.history.replaceState(state, "", nextHash);
+      return;
+    }
+    if (window.location.hash !== nextHash) {
+      window.history.pushState(state, "", nextHash);
+    }
+  }
+  function setView(next: View, fromPop = false) {
     if (view === "study") checkpointCurrent();
     if (next !== "history" || view !== "history") {
       historyManaging = false;
@@ -246,6 +268,7 @@ export function createApp() {
     }
     view = next;
     closeDialog();
+    if (!fromPop) syncBrowserHistory();
     render();
   }
   function closeDialog() {
@@ -360,7 +383,7 @@ export function createApp() {
   function requestStart(bankUid: string, mode: QuizMode, order: string[], source: "normal" | "review" | "training") {
     const existing = vault.activeDrafts[bankUid];
     const launch = () => {
-      startDraft(vault, bankUid, mode, order, Date.now(), source); chooseBank(bankUid); changed(0); view = "study"; closeDialog(); render();
+      startDraft(vault, bankUid, mode, order, Date.now(), source); chooseBank(bankUid); changed(0); view = "study"; syncBrowserHistory(); closeDialog(); render();
     };
     if (existing) {
       confirm = {
@@ -414,7 +437,7 @@ export function createApp() {
         return `<div class="list-row"><div><strong>${esc(v.reason)}</strong><small>${esc(stamp(v.savedAt))} · ${v.bank.questions.length} 题</small></div><div class="row-actions"><button class="btn btn-sm" data-action="restore-version" data-bank="${attr(bank.uid)}" data-index="${originalIndex}">恢复此版本</button><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="delete-version" data-bank="${attr(bank.uid)}" data-index="${originalIndex}" title="删除此版本" aria-label="删除 ${esc(stamp(v.savedAt))} 的版本">${actionGlyph("trash")}</button></div></div>`;
       }).join("");
     confirm = {
-      title: `版本历史 · ${bank.title}`, confirmLabel: "关闭", html,
+      title: `版本历史 · ${bank.title}`, confirmLabel: "关闭", dismissOnly: true, html,
       run: () => { confirm = null; render(); },
     };
     dialog = null; render();
@@ -517,14 +540,18 @@ export function createApp() {
     return `<nav class="app-nav" aria-label="主导航">
       <div class="nav-brand"><span class="eyebrow">STUDY DESK</span><strong>在线刷题</strong></div>
       <div class="nav-links">
-        ${navButton("home", "题库", "▦")}${navButton("import", "导入", "⇥")}${navButton("review", `复习${due ? ` · ${due}` : ""}`, "↻")}${navButton("history", "记录", "◷")}${navButton("settings", "设置", "⚙")}
+        ${navButton("home", "题库", "▦")}${navButton("import", "导入", "⇥")}${navButton("review", due ? "复习" : "复习", "↻", due || undefined)}${navButton("history", "记录", "◷")}${navButton("settings", "设置", "⚙")}
       </div>
-      <button id="save-status" class="save-badge ${storageBlocked ? "error" : saveStatus}" data-action="save-now" title="${attr(storageBlocked ? loadWarning : "点击立即保存")}">${storageBlocked ? "写入已锁定" : "已保存"}</button>
+      <div class="nav-trailing">
+        <button id="save-status" class="save-badge ${storageBlocked ? "error" : saveStatus}" data-action="save-now" title="${attr(storageBlocked ? loadWarning : "点击立即保存")}">${storageBlocked ? "写入已锁定" : "已保存"}</button>
+        <button class="icon-btn nav-theme-btn" type="button" data-action="toggle-theme" aria-label="切换深色 / 浅色主题" title="切换主题"><span class="nav-theme-icon" aria-hidden="true">${vault.preferences.theme === "dark" ? "☀" : "☾"}</span></button>
+      </div>
     </nav>`;
   }
-  function navButton(target: View, label: string, icon: string): string {
+  function navButton(target: View, label: string, icon: string, badge?: number): string {
     const active = view === target || (target === "home" && (view === "study" || view === "editor"));
-    return `<button class="nav-link${active ? " active" : ""}" type="button" data-action="nav" data-view="${target}"><span aria-hidden="true">${icon}</span>${esc(label)}</button>`;
+    const badgeHtml = badge ? `<em class="nav-count" aria-label="${badge} 道待复习">${badge > 99 ? "99+" : badge}</em>` : "";
+    return `<button class="nav-link${active ? " active" : ""}" type="button" data-action="nav" data-view="${target}"><span aria-hidden="true">${icon}</span><b>${esc(label)}</b>${badgeHtml}</button>`;
   }
   function warningHtml(): string {
     if (!loadWarning) return "";
@@ -534,18 +561,39 @@ export function createApp() {
     return renderHomeView({ vault, warning: warningHtml(), dueAllCount, dueForBank, esc, attr, formatDuration, stamp });
   }
 
-  function studyNavigatorHtml(questions: StoredQuestion[], draft: { currentIndex: number; answers: Vault["activeDrafts"][string]["answers"]; paused: boolean }): string {
-    const total = questions.length;
-    const start = total > NAV_WINDOW ? Math.max(0, Math.min(draft.currentIndex - Math.floor(NAV_WINDOW / 2), total - NAV_WINDOW)) : 0;
-    const end = Math.min(total, start + NAV_WINDOW);
-    const locked = draft.paused ? " disabled" : "";
-    let html = start > 0 ? `<button class="nav-group" type="button" data-action="jump-question" data-index="${start - 1}" aria-label="前一小题组，第 ${start} 题"${locked}>‹ 前一组</button>` : "";
-    for (let i = start; i < end; i += 1) {
-      const item = questions[i]; const a = draft.answers[item.uid];
-      const cell = studyNavigatorCell(i, i === draft.currentIndex, item, a);
-      html += `<button class="q-dot ${cell.className}" type="button" data-action="jump-question" data-index="${i}" data-status="${cell.status}" aria-label="${cell.label}"${i === draft.currentIndex ? ' aria-current="step"' : ""}${locked}><span>${String(i + 1).padStart(2, "0")}</span><i aria-hidden="true">${cell.icon}</i></button>`;
+  function matchesNavFilter(q: StoredQuestion): boolean {
+    return navFilterType === "all" || q.type === navFilterType;
+  }
+  function studyNavFiltersHtml(questions: StoredQuestion[]): string {
+    const typeCounts = new Map<string, number>();
+    for (const q of questions) {
+      typeCounts.set(q.type, (typeCounts.get(q.type) ?? 0) + 1);
     }
-    if (end < total) html += `<button class="nav-group" type="button" data-action="jump-question" data-index="${end}" aria-label="下一小题组，第 ${end + 1} 题"${locked}>后一组 ›</button>`;
+    const orderedTypes = QUESTION_TYPE_DEFS.filter((def) => typeCounts.has(def.id));
+    if (orderedTypes.length <= 1) return "";
+    return `<div class="study-nav-filters"><div class="nav-filter-row" role="group" aria-label="按题型筛选"><button class="nav-chip${navFilterType === "all" ? " active" : ""}" type="button" data-action="nav-filter-type" data-filter="all" aria-pressed="${navFilterType === "all"}">全部 <small>${questions.length}</small></button>${orderedTypes.map((def) => `<button class="nav-chip${navFilterType === def.id ? " active" : ""}" type="button" data-action="nav-filter-type" data-filter="${attr(def.id)}" aria-pressed="${navFilterType === def.id}">${esc(def.label)} <small>${typeCounts.get(def.id)}</small></button>`).join("")}</div></div>`;
+  }
+  function studyNavigatorHtml(questions: StoredQuestion[], draft: { currentIndex: number; answers: Vault["activeDrafts"][string]["answers"]; paused: boolean }): string {
+    const locked = draft.paused ? " disabled" : "";
+    const filtered = questions.map((item, i) => ({ item, i, a: draft.answers[item.uid] })).filter(({ item }) => matchesNavFilter(item));
+    if (!filtered.length) return `<p class="nav-empty muted">当前筛选条件下没有题目</p>`;
+    const showChunks = navFilterType === "all" && questions.length > 120;
+    let html = "";
+    let lastChunk = -1;
+    for (const { item, i, a } of filtered) {
+      if (showChunks) {
+        const chunk = Math.floor(i / NAV_CHUNK_SIZE);
+        if (chunk !== lastChunk) {
+          lastChunk = chunk;
+          const startNum = chunk * NAV_CHUNK_SIZE + 1;
+          const endNum = Math.min(questions.length, (chunk + 1) * NAV_CHUNK_SIZE);
+          html += `<span class="nav-chunk-label">${startNum}–${endNum}</span>`;
+        }
+      }
+      const cell = studyNavigatorCell(i, i === draft.currentIndex, item, a);
+      const typeLabel = TYPE_CN[item.type] || questionTypeMeta(item.type).label;
+      html += `<button class="q-dot ${cell.className}" type="button" data-action="jump-question" data-index="${i}" data-status="${cell.status}" aria-label="${cell.label}，${esc(typeLabel)}" title="第 ${i + 1} 题 · ${esc(typeLabel)}"${i === draft.currentIndex ? ' aria-current="step"' : ""}${locked}><span>${String(i + 1).padStart(2, "0")}</span><i aria-hidden="true">${cell.icon}</i></button>`;
+    }
     return html;
   }
   function studyShortcutsText(q: StoredQuestion): string {
@@ -553,12 +601,13 @@ export function createApp() {
     if (meta.input === "single" || meta.input === "multi" || meta.input === "truefalse" || q.type === "code") {
       return "<kbd>A–Z</kbd>/<kbd>1–9</kbd> 选择 · <kbd>←</kbd>/<kbd>→</kbd> 切题 · <kbd>Ctrl+Enter</kbd> 确认并进入下一题 · <kbd>Shift</kbd>+<kbd>F</kbd> 收藏";
     }
-    return "<kbd>←</kbd>/<kbd>→</kbd> 切题 · <kbd>Ctrl+Enter</kbd> 提交并进入下一题 · <kbd>Shift</kbd>+<kbd>F</kbd> 收藏";
+    return "<kbd>Enter</kbd> 单空提交 · <kbd>←</kbd>/<kbd>→</kbd> 切题 · <kbd>Ctrl+Enter</kbd> 提交并进入下一题 · <kbd>Shift</kbd>+<kbd>F</kbd> 收藏";
   }
   function studyMainHtml(draft: NonNullable<ReturnType<typeof currentDraft>>, questions: StoredQuestion[], q: StoredQuestion, ans: AnswerState, revealed: boolean, paused: boolean): string {
-    return `<div class="study-toolbar"><span>第 <b>${draft.currentIndex + 1}</b> / ${questions.length} 题</span><span class="muted">${draft.mode === "instant" ? "作答后立即揭示并记录" : "先完成整套，交卷后统一揭示与统计"}</span>${paused ? `<span class="pill warning">草稿已暂停 · 答案已保留</span>` : ""}</div>
+    const isLast = draft.currentIndex >= questions.length - 1;
+    return `<div class="study-toolbar"><span><b>${draft.currentIndex + 1}</b> / ${questions.length}</span><span class="muted">${draft.mode === "instant" ? "作答后立即揭示并记录" : "先完成整套，交卷后统一揭示与统计"}</span>${paused ? `<span class="pill warning">草稿已暂停 · 答案已保留</span>` : ""}</div>
       <div class="study-card-slot">${studyCardHtml(draft, q, ans, revealed)}</div>
-      <div class="study-footer"><button class="btn" data-action="prev-question" ${paused || draft.currentIndex === 0 ? "disabled" : ""}>← 上一题</button><div><button class="btn btn-primary" data-action="next-question" ${paused || draft.currentIndex >= questions.length - 1 ? "disabled" : ""}>下一题 →</button></div></div>
+      <div class="study-footer"><button class="btn" data-action="prev-question" ${paused || draft.currentIndex === 0 ? "disabled" : ""}>← 上一题</button><div>${isLast ? `<button class="btn btn-primary" data-action="finish-open" ${paused ? "disabled" : ""}>交卷查看结果 →</button>` : `<button class="btn btn-primary" data-action="next-question" ${paused ? "disabled" : ""}>下一题 →</button>`}</div></div>
       <p class="study-shortcuts muted" aria-label="键盘快捷操作">${paused ? "已暂停 · 计时、作答与切题均已冻结。点击「继续计时并作答」后恢复。" : studyShortcutsText(q)}</p>`;
   }
   function pausedStudyHtml(): string {
@@ -578,24 +627,29 @@ export function createApp() {
       : meta.grading === "unknown" ? "该题型暂不可用，作答会保留，不参与判分。"
       : meta.grading === "objective" && isSelfOnlyQuestion(q) ? "本题未提供参考答案，提交后由你自评是否掌握。"
       : draft.mode === "batch" && !revealed ? "本题会保留到交卷后统一批改。" : "";
-    return `${renderQuestionCard(q, ans.value, revealed, { mode: draft.mode, starred: !!vault.stars[q.uid], uid: q.uid, number: draft.currentIndex + 1, selfAssessment: ans.selfAssessment, subjective: ans.subjective })}
+    const highlightOrig = draft.source === "training" || draft.source === "review" || String(draft.currentIndex + 1) !== String(q.id);
+    return `${renderQuestionCard(q, ans.value, revealed, { mode: draft.mode, starred: !!vault.stars[q.uid], uid: q.uid, number: draft.currentIndex + 1, highlightOriginalId: highlightOrig, selfAssessment: ans.selfAssessment, subjective: ans.subjective })}
       <div class="study-submit"><span class="muted">${hint}</span><div>${draft.mode === "batch" && !revealed && q.type !== "programming" && meta.grading !== "unknown" ? `<button class="btn" data-action="reveal-answer">先看答案与解析</button>` : ""}</div></div>`;
   }
-  /** 导航窗口覆盖当前题时只改变化的状态位；跨窗口才重建那 60 个按钮。 */
+  /** 筛选未隐藏当前题时只更新状态位；筛选变更或跨题时重建列表，并让当前题号滚入可视区。 */
   function syncStudyNavigator(nav: HTMLElement, questions: StoredQuestion[], draft: NonNullable<ReturnType<typeof currentDraft>>): boolean {
-    const first = nav.querySelector<HTMLButtonElement>(".q-dot");
-    if (!first) return false;
-    const firstIndex = Number(first.dataset.index); const last = [...nav.querySelectorAll<HTMLButtonElement>(".q-dot")].at(-1);
-    const lastIndex = last ? Number(last.dataset.index) : firstIndex;
-    if (!Number.isFinite(firstIndex) || draft.currentIndex < firstIndex || draft.currentIndex > lastIndex) return false;
-    for (const button of nav.querySelectorAll<HTMLButtonElement>(".q-dot")) {
+    const buttons = [...nav.querySelectorAll<HTMLButtonElement>(".q-dot")];
+    if (!buttons.length && navFilterType === "all") return false;
+    if (navFilterType !== "all") return false;
+    if (buttons.length !== questions.length) return false;
+    for (const button of buttons) {
       const i = Number(button.dataset.index); const item = questions[i]; const a = draft.answers[item.uid];
       const isCurrent = i === draft.currentIndex;
       const cell = studyNavigatorCell(i, isCurrent, item, a);
       button.className = `q-dot ${cell.className}`;
       if (button.dataset.status !== cell.status) button.dataset.status = cell.status;
-      if (isCurrent) button.setAttribute("aria-current", "step"); else button.removeAttribute("aria-current");
-      if (button.getAttribute("aria-label") !== cell.label) button.setAttribute("aria-label", cell.label);
+      if (isCurrent) {
+        button.setAttribute("aria-current", "step");
+        button.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } else button.removeAttribute("aria-current");
+      const typeLabel = TYPE_CN[item.type] || questionTypeMeta(item.type).label;
+      const aria = `${cell.label}，${typeLabel}`;
+      if (button.getAttribute("aria-label") !== aria) button.setAttribute("aria-label", aria);
       const icon = button.querySelector("i");
       if (icon && icon.textContent !== cell.icon) icon.textContent = cell.icon;
     }
@@ -604,6 +658,7 @@ export function createApp() {
   function renderStudy(): string {
     const bankUid = selectedBankUid; const bank = pickBank(bankUid); const draft = currentDraft();
     if (!bank || !draft) return `<section class="empty-panel"><h3>没有可继续的答题草稿</h3><p>从题库开始一轮练习，进度会自动保留。</p><button class="btn btn-primary" data-action="nav" data-view="home">回到题库</button></section>`;
+    if (navDraftId !== draft.id) { navDraftId = draft.id; navFilterType = "all"; }
     const questions = orderForDraft(vault, draft);
     if (!questions.length) return `<section class="empty-panel"><h3>这轮草稿中的题目已不在题库</h3><p>题库可能被覆盖或删除，可结束并查看记录，或恢复上一轮。</p><button class="btn btn-primary" data-action="finish-open">结束本轮</button></section>`;
     if (draft.currentIndex < 0) draft.currentIndex = 0;
@@ -613,15 +668,24 @@ export function createApp() {
     const now = Date.now(); const paused = draft.paused;
     const answeredCount = questions.filter((item) => questionAnswered(item, draft.answers[item.uid])).length;
     const revealed = ans.revealed || ans.referenceViewed;
+    const isLast = draft.currentIndex >= questions.length - 1;
+    const navOpenAttr = typeof window === "undefined" || window.innerWidth > 820 ? " open" : "";
     return `<section class="study-shell">
       <aside class="study-side"><div class="side-top"><button class="text-back" data-action="nav" data-view="home">← 全部题库</button><span class="eyebrow">${esc(SOURCE_CN[draft.source])} / ${esc(MODE_CN[draft.mode])}</span><h2>${esc(bank.title)}</h2></div>
         <div class="timer-block"><div class="timer-label"><span>${paused ? "已暂停计时" : "本轮用时"}</span><span class="timer-dot${paused ? "" : " live"}"></span></div><strong id="study-timer">${formatDuration(elapsedMs(draft, now))}</strong><small>有效学习 <span id="study-study-timer">${formatDuration(studyMs(draft, now, foreground()))}</span></small></div>
         <div class="side-progress"><div><span>进度</span><b>${answeredCount} / ${questions.length} 已作答</b></div><div class="skill-bar"><i style="width:${questions.length ? answeredCount / questions.length * 100 : 0}%"></i></div></div>
-        <details class="study-questions"><summary>题号 <span>${draft.currentIndex + 1} / ${questions.length}</span></summary><div class="q-navigator">${studyNavigatorHtml(questions, draft)}</div></details>
+        <details class="study-questions"${navOpenAttr}><summary>题号与筛选 <span>${draft.currentIndex + 1} / ${questions.length}</span></summary>${studyNavFiltersHtml(questions)}<div class="q-navigator">${studyNavigatorHtml(questions, draft)}</div></details>
         <div class="side-actions"><button class="btn" data-action="toggle-pause">${paused ? "▶ 继续计时" : "Ⅱ 暂停"}</button><button class="btn btn-primary" data-action="finish-open">交卷 / 结束</button><button class="btn btn-danger" data-action="discard-draft" data-bank="${attr(bank.uid)}">${actionGlyph("dismiss")}放弃本轮</button></div>
         ${vault.undoDrafts[bank.uid] ? `<div class="undo-draft-actions"><button class="text-back" data-action="restore-undo" data-bank="${attr(bank.uid)}">↶ 恢复上一轮草稿</button><button class="btn btn-sm" data-action="discard-undo" data-bank="${attr(bank.uid)}">清除上一轮</button></div>` : ""}
       </aside>
-      <div class="study-main">${studyMainHtml(draft, questions, q, ans, revealed, paused)}</div></section>`;
+      <div class="study-main">${studyMainHtml(draft, questions, q, ans, revealed, paused)}</div></section>
+      <nav class="study-mobile-bar" aria-label="快捷切题">
+        <button class="btn" type="button" data-action="prev-question" ${paused || draft.currentIndex === 0 ? "disabled" : ""}>← 上一题</button>
+        <button class="study-mobile-jump" type="button" data-action="toggle-mobile-nav" aria-label="打开题号列表"><b>${draft.currentIndex + 1}</b> / ${questions.length}</button>
+        ${isLast
+          ? `<button class="btn btn-primary" type="button" data-action="finish-open" ${paused ? "disabled" : ""}>交卷 →</button>`
+          : `<button class="btn btn-primary" type="button" data-action="next-question" ${paused ? "disabled" : ""}>下一题 →</button>`}
+      </nav>`;
   }
 
   /**
@@ -635,6 +699,7 @@ export function createApp() {
     const main = root.querySelector<HTMLElement>(".study-main");
     const slot = main?.querySelector<HTMLElement>(".study-card-slot");
     const nav = root.querySelector<HTMLElement>(".q-navigator");
+    const filtersBox = root.querySelector<HTMLElement>(".study-nav-filters");
     const progress = root.querySelector<HTMLElement>(".side-progress");
     if (!main || !slot || !nav || !progress) { render(); return; }
     const questions = orderForDraft(vault, draft);
@@ -644,11 +709,27 @@ export function createApp() {
     const q = questions[draft.currentIndex];
     const ans = draft.answers[q.uid] ?? createEmptyAnswer(0);
     const revealed = ans.revealed || ans.referenceViewed;
+    const isLast = draft.currentIndex >= questions.length - 1;
     slot.innerHTML = studyCardHtml(draft, q, ans, revealed);
     highlightCode(slot);
     const position = main.querySelector<HTMLElement>(".study-toolbar b"); if (position) position.textContent = String(draft.currentIndex + 1);
+    const summarySpan = root.querySelector<HTMLElement>(".study-questions > summary span"); if (summarySpan) summarySpan.textContent = `${draft.currentIndex + 1} / ${questions.length}`;
+    const mobileJump = root.querySelector<HTMLElement>(".study-mobile-jump b"); if (mobileJump) mobileJump.textContent = String(draft.currentIndex + 1);
     const prev = main.querySelector<HTMLButtonElement>('[data-action="prev-question"]'); if (prev) prev.disabled = draft.currentIndex === 0;
-    const next = main.querySelector<HTMLButtonElement>('[data-action="next-question"]'); if (next) next.disabled = draft.currentIndex >= questions.length - 1;
+    const footerRight = main.querySelector<HTMLElement>(".study-footer > div");
+    if (footerRight) footerRight.innerHTML = isLast
+      ? `<button class="btn btn-primary" data-action="finish-open">交卷查看结果 →</button>`
+      : `<button class="btn btn-primary" data-action="next-question">下一题 →</button>`;
+    const mobileBar = root.querySelector<HTMLElement>(".study-mobile-bar");
+    if (mobileBar) {
+      const mPrev = mobileBar.querySelector<HTMLButtonElement>('[data-action="prev-question"]'); if (mPrev) mPrev.disabled = draft.currentIndex === 0;
+      const mNext = mobileBar.querySelector<HTMLButtonElement>(".btn-primary");
+      if (mNext) {
+        mNext.dataset.action = isLast ? "finish-open" : "next-question";
+        mNext.textContent = isLast ? "交卷 →" : "下一题 →";
+      }
+    }
+    if (filtersBox) filtersBox.outerHTML = studyNavFiltersHtml(questions);
     if (!syncStudyNavigator(nav, questions, draft)) nav.innerHTML = studyNavigatorHtml(questions, draft);
     const answeredCount = questions.filter((item) => questionAnswered(item, draft.answers[item.uid])).length;
     const progressText = progress.querySelector("b"); if (progressText) progressText.textContent = `${answeredCount} / ${questions.length} 已作答`;
@@ -660,7 +741,15 @@ export function createApp() {
     else if (focus === "feedback") target = slot.querySelector<HTMLElement>(".answer-label, .ref-solution, .subjective-ref, .subjective-hint");
     else if (focus === "option") target = slot.querySelector<HTMLElement>(`[data-action="select-option"][data-letter="${CSS.escape(letter)}"]`) ?? slot.querySelector<HTMLElement>(".answer-label, .ref-solution");
     else if (focus === "assessment") target = slot.querySelector<HTMLElement>('.self-assessment button[aria-pressed="true"]') ?? slot.querySelector<HTMLElement>(".ref-solution");
-    target?.focus();
+    if (focus === "stem") {
+      target?.focus({ preventScroll: true });
+      const rect = main.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight * 0.45) {
+        main.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+    } else {
+      target?.focus({ preventScroll: true });
+    }
   }
 
   function renderReview(): string {
@@ -718,14 +807,32 @@ export function createApp() {
       ${pages > 1 ? `<div class="pager"><button class="btn btn-sm" data-action="history-page" data-page="${historyPage - 1}" ${historyPage === 0 ? "disabled" : ""}>上一页</button><span>第 ${historyPage + 1} / ${pages} 页</span><button class="btn btn-sm" data-action="history-page" data-page="${historyPage + 1}" ${historyPage >= pages - 1 ? "disabled" : ""}>下一页</button></div>` : ""}`;
   }
 
+  function resultRowCategory(row: CompletionRecord["answers"][number]): "wrong" | "unanswered" | "pending" | "ok" {
+    const rowMeta = questionTypeMeta(row.type);
+    const rowSelfOnly = rowMeta.grading === "self" || (rowMeta.grading === "objective" && (row.referenceStatus === "missing" || !(row.correctAnswer || "").trim()));
+    if (rowMeta.grading === "unknown") return "ok";
+    if (rowSelfOnly) return row.selfAssessment === "review" ? "wrong" : row.selfAssessment === "mastered" ? "ok" : "pending";
+    if (!row.userAnswer.trim()) return "unanswered";
+    return row.correct === false ? "wrong" : "ok";
+  }
+  function matchesResultFilter(row: CompletionRecord["answers"][number]): boolean {
+    if (resultFilter === "all") return true;
+    if (resultFilter === "starred") return !!vault.stars[row.questionUid];
+    return resultRowCategory(row) === resultFilter;
+  }
   function renderResult(): string {
     const r = vault.history.find((x) => x.id === lastRecordId) ?? vault.history[vault.history.length - 1];
     if (!r) return `<section class="empty-panel"><h3>记录已不存在</h3><button class="btn" data-action="nav" data-view="history">返回记录</button></section>`;
     lastRecordId = r.id;
-    if (lastRenderedRecordId !== r.id) { lastRenderedRecordId = r.id; resultPage = 0; expandedResults.clear(); }
-    const total = r.answers.length;
+    if (lastRenderedRecordId !== r.id) { lastRenderedRecordId = r.id; resultPage = 0; resultFilter = "all"; expandedResults.clear(); }
+    const wrongCount = r.answers.filter((row) => resultRowCategory(row) === "wrong").length;
+    const unansweredCount = r.answers.filter((row) => resultRowCategory(row) === "unanswered").length;
+    const pendingCount = r.answers.filter((row) => resultRowCategory(row) === "pending").length;
+    const starredCount = r.answers.filter((row) => !!vault.stars[row.questionUid]).length;
+    const filteredRows = r.answers.map((row, index) => ({ row, index })).filter(({ row }) => matchesResultFilter(row));
+    const total = filteredRows.length;
     const visible = Math.min(total, (resultPage + 1) * RESULT_PAGE_SIZE);
-    const allVisibleExpanded = total > 0 && r.answers.slice(0, visible).every((row) => expandedResults.has(row.questionUid));
+    const allVisibleExpanded = total > 0 && filteredRows.slice(0, visible).every(({ row }) => expandedResults.has(row.questionUid));
     const answeredRatio = r.objectiveAnswered ? Math.round((r.objectiveCorrect / r.objectiveAnswered) * 100) : null;
     let html = `<section class="result-hero"><div><span class="eyebrow">SESSION REPORT · ${esc(stamp(r.finishedAt))}</span><h1 tabindex="-1">${r.reason === "ended" ? "这一轮，先停在这里。" : "这一轮，已完成。"}</h1><p>${esc(r.bankTitle)} · ${esc(MODE_CN[r.mode])} · ${esc(SOURCE_CN[r.source])}</p><div class="hero-actions"><button class="btn btn-primary" data-action="nav" data-view="home">继续学习</button><button class="btn" data-action="open-record" data-record="${attr(r.id)}">留在本次回顾</button>${vault.undoDrafts[r.bankUid] ? `<button class="btn" data-action="restore-undo" data-bank="${attr(r.bankUid)}">↶ 恢复上一轮草稿</button>` : ""}</div></div><div class="result-score">${answeredRatio === null ? "<strong>—</strong>" : `<strong>${answeredRatio}<small>%</small></strong><span>已答客观题正确率</span>`}</div></section>`;
     const subjTotal = r.subjectiveTotal ?? 0;
@@ -734,11 +841,21 @@ export function createApp() {
     const subjPending = r.subjectivePending ?? 0;
     const unknownTotal = r.unknownTotal ?? 0;
     html += `<div class="metric-grid"><div><span>客观题</span><strong>${r.objectiveCorrect}<small> / ${r.objectiveAnswered}</small></strong><small>答对 / 已答 · 共 ${r.objectiveTotal} 题</small></div><div><span>客观题未作答</span><strong>${r.objectiveTotal - r.objectiveAnswered}</strong><small>不计错、不更新掌握</small></div><div><span>编程自评</span><strong>${r.programmingMastered}<small> 掌握 · ${r.programmingReview} 待复习</small></strong><small>未自评 ${r.programmingPending} 题</small></div>${subjTotal > 0 ? `<div><span>主观自评</span><strong>${subjMastered}<small> 掌握 · ${subjReview} 待复习</small></strong><small>共 ${subjTotal} 题 · 已作答 ${subjTotal - subjPending} · 未自评 ${subjPending} 题</small></div>` : ""}<div><span>用时</span><strong>${formatDuration(r.elapsedMs)}</strong><small>有效学习 ${formatDuration(r.studyMs)}</small></div></div>${unknownTotal > 0 ? `<p class="muted small-note">另有 ${unknownTotal} 道暂不支持的题型，仅保留作答，不计入统计。</p>` : ""}`;
+    const filterButtons = ([
+      { id: "all", label: "全部", count: r.answers.length },
+      { id: "wrong", label: "只看错题", count: wrongCount },
+      { id: "starred", label: "已收藏", count: starredCount },
+      { id: "unanswered", label: "未作答", count: unansweredCount },
+      { id: "pending", label: "待自评", count: pendingCount },
+    ] as const).filter((item) => item.id === "all" || item.id === "wrong" || item.id === "starred" || item.count > 0)
+      .map((item) => `<button class="nav-chip${resultFilter === item.id ? " active" : ""}" type="button" data-action="result-filter" data-filter="${item.id}" aria-pressed="${resultFilter === item.id}">${item.label} <small>${item.count}</small></button>`).join("");
     html += `<div class="result-actions"><button class="btn" data-action="export-review" data-bank="${attr(r.bankUid)}" data-record="${attr(r.id)}" data-selection="record-wrong">导出本次错题</button><button class="btn" data-action="retry-record-bank" data-bank="${attr(r.bankUid)}">再练一轮</button></div>
-      <div class="result-toolbar"><div><strong>逐题回顾</strong><span>已显示 ${visible} / ${total} 题 · 先看摘要，按需展开题干、你的作答与解析</span></div>${total > RESULT_PAGE_SIZE ? `<button class="btn btn-sm" data-action="toggle-all-results">${allVisibleExpanded ? "收起已显示答案" : "展开已显示答案"}</button>` : ""}</div>
+      <div class="result-toolbar"><div><strong>逐题回顾</strong><span>已显示 ${visible} / ${total} 题 · 先看摘要，按需展开题干、你的作答与解析</span></div>${total > 0 ? `<button class="btn btn-sm" data-action="toggle-all-results">${allVisibleExpanded ? "收起已显示答案" : "展开已显示答案"}</button>` : ""}</div>
+      <div class="result-filters" role="group" aria-label="筛选结果">${filterButtons}</div>
       <div class="review-list result-answers">`;
-    for (let index = 0; index < visible; index += 1) {
-      const row = r.answers[index];
+    if (!total) html += `<section class="empty-panel"><h3>当前筛选下没有题目</h3><button class="btn btn-sm" type="button" data-action="result-filter" data-filter="all">查看全部</button></section>`;
+    for (let i = 0; i < visible; i += 1) {
+      const { row, index } = filteredRows[i];
       const bodyId = `result-answer-body-${index}`;
       const expanded = expandedResults.has(row.questionUid);
       const rowMeta = questionTypeMeta(row.type);
@@ -747,11 +864,11 @@ export function createApp() {
         : rowSelfOnly ? (row.selfAssessment === "mastered" ? "已掌握" : row.selfAssessment === "review" ? "待复习" : "未自评")
         : row.correct ? "正确" : "错误";
       const pillClass = rowMeta.grading === "unknown" ? "" : rowSelfOnly ? (row.selfAssessment === "mastered" ? "success" : row.selfAssessment === "review" ? "warning" : "") : row.correct ? "success" : row.correct === false ? "warning" : "";
-      const preview = row.stem.replace(/\s+/g, " ").trim();
+      const preview = plainTextPreview(row.stem, 84);
       html += `<article class="result-answer ${row.correct === false ? "is-wrong" : ""}${expanded ? " is-expanded" : ""}" data-result-index="${index}">
         <button class="result-answer-toggle" type="button" data-action="toggle-result-answer" data-uid="${attr(row.questionUid)}" data-index="${index}" aria-expanded="${expanded}" aria-controls="${bodyId}">
           <span class="result-answer-index">${String(index + 1).padStart(2, "0")}</span>
-          <span class="result-answer-summary"><strong>Q${esc(row.number)} · ${esc(TYPE_CN[row.type] || rowMeta.label)}</strong><span>${esc(preview.length > 76 ? `${preview.slice(0, 76)}…` : preview)}</span></span>
+          <span class="result-answer-summary"><strong>${esc(TYPE_CN[row.type] || rowMeta.label)} · Q${esc(row.number)}</strong><span>${esc(preview)}</span></span>
           <span class="pill ${pillClass}">${kind}</span>
           <span class="result-answer-chevron" aria-hidden="true">${expanded ? "收起 ↑" : "展开 ↓"}</span>
         </button>`;
@@ -761,7 +878,7 @@ export function createApp() {
       html += "</article>";
     }
     html += "</div>";
-    if (total > RESULT_PAGE_SIZE) html += `<div class="pager result-pager"><button class="btn btn-sm" type="button" data-action="result-page" data-page="${resultPage - 1}" ${resultPage === 0 ? "disabled" : ""}>← 上一页</button><span>第 ${resultPage + 1} / ${Math.ceil(total / RESULT_PAGE_SIZE)} 页 · ${visible} / ${total} 题</span><button class="btn btn-sm" type="button" data-action="result-page" data-page="${resultPage + 1}" ${visible >= total ? "disabled" : ""}>继续查看 →</button></div>`;
+    if (visible < total) html += `<div class="pager result-pager"><button class="btn" type="button" data-action="result-more">加载更多（剩余 ${total - visible} 题）</button>${total - visible <= 24 ? `<button class="btn btn-sm" type="button" data-action="result-show-all">显示全部 ${total} 题</button>` : ""}</div>`;
     return html;
   }
 
@@ -788,7 +905,7 @@ export function createApp() {
       <section class="settings-card wide editor-meta"><h2>题库资料</h2><div class="form-grid four"><label>标题<input data-bank-field="title" value="${attr(bank.title)}" maxlength="160"></label><label>来源<input data-bank-field="source" value="${attr(meta.source ?? "")}" placeholder="例如：408 真题 / 课程讲义"></label><label>版本<input data-bank-field="version" value="${attr(meta.version ?? "")}" placeholder="1.0"></label><label>标签<input data-bank-field="tags" value="${attr((meta.tags ?? []).join(", "))}" placeholder="用逗号分隔"></label></div><label class="full-label">描述<textarea data-bank-field="description" rows="2" placeholder="这套题的范围、目标…">${esc(meta.description ?? "")}</textarea></label></section>
       <section class="editor-questions"><div class="section-heading"><h2>题目结构</h2><button class="btn btn-sm" data-action="toggle-source">${editorPreview ? "隐藏 Markdown 预览" : "查看 Markdown 预览"}</button></div>
         ${editorPreview ? `<pre class="source-preview">${esc(serialized)}</pre>` : ""}
-        ${qs.map((q, i) => `<article class="editor-q"><span class="editor-num">${String(i + 1).padStart(2, "0")}</span><div><div class="editor-q-meta"><span class="question-type-tag ${attr(q.type)}">Q${esc(q.id)} · ${esc(TYPE_CN[q.type] || questionTypeMeta(q.type).label)}</span>${q.referenceStatus === "missing" ? `<span class="pill">无参考答案 · 自评</span>` : ""}${q.meta?.difficulty ? `<span class="pill">难度 ${q.meta.difficulty}</span>` : ""}${q.meta?.chapter ? `<span class="pill">${esc(q.meta.chapter)}</span>` : ""}${(q.meta?.tags ?? []).map((t) => `<span class="pill">#${esc(t)}</span>`).join("")}</div><p>${esc(q.stem.replace(/\s+/g, " ").slice(0, 160))}${q.stem.length > 160 ? "…" : ""}</p></div><div class="editor-q-actions"><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="上移">↑</button><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="1" ${i === qs.length - 1 ? "disabled" : ""} aria-label="下移">↓</button><button class="btn btn-sm" data-action="edit-question" data-uid="${attr(q.uid)}">编辑</button><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="delete-question" data-uid="${attr(q.uid)}" title="删除 Q${esc(q.id)}" aria-label="删除 Q${esc(q.id)}">${actionGlyph("trash")}</button></div></article>`).join("")}</section>`;
+        ${qs.map((q, i) => `<article class="editor-q"><span class="editor-num">${String(i + 1).padStart(2, "0")}</span><div><div class="editor-q-meta"><span class="question-type-tag ${attr(q.type)}">${esc(TYPE_CN[q.type] || questionTypeMeta(q.type).label)}</span><span class="question-orig-id">Q${esc(q.id)}</span>${q.referenceStatus === "missing" ? `<span class="pill">无参考答案 · 自评</span>` : ""}${q.meta?.difficulty ? `<span class="pill">难度 ${q.meta.difficulty}</span>` : ""}${q.meta?.chapter ? `<span class="pill">${esc(q.meta.chapter)}</span>` : ""}${(q.meta?.tags ?? []).map((t) => `<span class="pill">#${esc(t)}</span>`).join("")}</div><p>${esc(plainTextPreview(q.stem, 160))}</p></div><div class="editor-q-actions"><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="上移">↑</button><button class="btn btn-sm" data-action="move-question" data-uid="${attr(q.uid)}" data-dir="1" ${i === qs.length - 1 ? "disabled" : ""} aria-label="下移">↓</button><button class="btn btn-sm" data-action="edit-question" data-uid="${attr(q.uid)}">编辑</button><button class="btn btn-sm btn-danger danger-icon-btn" type="button" data-action="delete-question" data-uid="${attr(q.uid)}" title="删除 Q${esc(q.id)}" aria-label="删除 Q${esc(q.id)}">${actionGlyph("trash")}</button></div></article>`).join("")}</section>`;
   }
 
   function guidePreviewInnerHtml(): string {
@@ -907,8 +1024,9 @@ export function createApp() {
     return `<div class="modal-backdrop"><section class="modal-card" role="dialog" aria-modal="true" aria-label="专项训练"><button class="modal-x" data-action="close-dialog" aria-label="关闭">×</button><span class="eyebrow">FOCUSED TRAINING</span><h2>专项训练 · ${esc(bank.title)}</h2>
       <div class="tag-checks"><strong>题型</strong><div>${typeChecks || `<span class="muted">此题库暂无可用题型。</span>`}</div></div>
       <div class="tag-checks"><strong>标签</strong><div>${tags.length ? tags.map((t) => `<label class="check-label"><input type="checkbox" data-train-tag value="${attr(t)}"${c.tags.includes(t) ? " checked" : ""}><span>#${esc(t)}</span></label>`).join("") : `<span class="muted">此题库没有标签，可在编辑器补充。</span>`}</div></div>
-      <div class="form-grid two"><label>难度<select data-train="difficulty"><option value="">不限</option>${[1, 2, 3, 4, 5].map((d) => `<option value="${d}"${c.difficulty === d ? " selected" : ""}>难度 ${d}</option>`).join("")}</select></label><label>题量上限<input type="number" min="1" max="${activeQuestions(bank).length}" placeholder="不限" data-train="count" value="${c.count ?? ""}"></label><label>随机种子<input type="number" data-train="seed" value="${c.seed}"${c.shuffle ? "" : " disabled"}></label></div>
+      <div class="form-grid two"><label>难度<select data-train="difficulty"><option value="">不限</option>${[1, 2, 3, 4, 5].map((d) => `<option value="${d}"${c.difficulty === d ? " selected" : ""}>难度 ${d}</option>`).join("")}</select></label><label>题量上限<input type="number" min="1" max="${activeQuestions(bank).length}" placeholder="不限" data-train="count" value="${c.count ?? ""}"></label></div>
       <div class="toggle-grid"><label class="check-label"><input type="checkbox" data-train="shuffle"${c.shuffle ? " checked" : ""}><span>随机顺序</span></label><label class="check-label"><input type="checkbox" data-train="onlyUnseen"${c.onlyUnseen ? " checked" : ""}><span>仅未作答</span></label><label class="check-label"><input type="checkbox" data-train="onlyWrong"${c.onlyWrong ? " checked" : ""}><span>仅错题档案</span></label><label class="check-label"><input type="checkbox" data-train="onlyStarred"${c.onlyStarred ? " checked" : ""}><span>仅收藏</span></label></div>
+      <details class="advanced-fold"><summary>高级选项（随机种子）</summary><div class="form-grid two"><label>随机种子（固定后可复现相同题序）<input type="number" data-train="seed" value="${c.seed}"${c.shuffle ? "" : " disabled"}></label></div></details>
       <div class="training-preview" id="training-count"></div><div class="modal-actions"><button class="btn" data-action="close-dialog">取消</button><button class="btn btn-primary" data-action="start-training">开始专项训练</button></div></section></div>`;
   }
   function renderQuestionForm(state: QuestionForm): string {
@@ -919,8 +1037,8 @@ export function createApp() {
       <label class="full-label">选项（每行一个，如 A. 先进先出；判断/填空/编程/主观题可空）<textarea id="qf-choices" rows="5" placeholder="A. …&#10;B. …">${esc(state.choices)}</textarea></label>
       <div class="form-grid two"><label>答案 / 参考解答<textarea id="qf-answer" rows="5" placeholder="选择题填 B；编程题可放围栏代码">${esc(state.answer)}</textarea></label><label>解析<textarea id="qf-explanation" rows="5">${esc(state.explanation)}</textarea></label></div>
       <label class="check-label"><input type="checkbox" id="qf-missing"${state.missing ? " checked" : ""}><span>本题未提供参考答案（提交后仅自评，不参与自动正确率）</span></label>
-      <label class="full-label">主观题结构（可选 JSON，仅六类主观题使用：材料、小问、满分与评分要点）<textarea id="qf-subjective" rows="6" spellcheck="false" placeholder='{"version":1,"material":"材料…","maxScore":10,"rubric":[{"id":"r1","criterion":"答到关键结论","points":4}]}'>${esc(state.subjectiveJson)}</textarea></label>
       <label class="full-label">标签（逗号或空格分隔）<input id="qf-tags" value="${attr(state.tags)}" placeholder="线性结构, 高频"></label>
+      <details class="advanced-fold"${state.subjectiveJson.trim() ? " open" : ""}><summary>高级：主观题结构化评分（JSON，可选）</summary><label class="full-label">仅六类主观题使用：材料、小问、满分与评分要点<textarea id="qf-subjective" rows="6" spellcheck="false" placeholder='{"version":1,"material":"材料…","maxScore":10,"rubric":[{"id":"r1","criterion":"答到关键结论","points":4}]}'>${esc(state.subjectiveJson)}</textarea></label></details>
       <div class="modal-actions"><button class="btn" data-action="close-dialog">取消</button><button class="btn btn-primary" data-action="save-question">保存题目</button></div></section></div>`;
   }
   function editorSettings(): EditorSettings {
@@ -1148,6 +1266,10 @@ export function createApp() {
     const ordered = orderForDraft(vault, draft); const q = ordered[draft.currentIndex]; if (!q) return;
     const ans = ensureAnswer(q.uid); const now = Date.now();
     captureTypedAnswer(q, ans);
+    if ((q.type === "fill" || q.type === "codefill") && !questionAnswered(q, ans)) {
+      toast("请先填写答案再提交");
+      return;
+    }
     ans.updatedAt = now;
     if (!ans.revealed && !ans.referenceViewed) revealCurrentAnswer(q, now);
     changed(0); refreshStudy("feedback");
@@ -1184,7 +1306,7 @@ export function createApp() {
     const draft = currentDraft(); if (!draft) return;
     const record = finishDraft(vault, draft, reason, Date.now(), foreground(), true);
     if (!record) { render(); return; }
-    lastRecordId = record.id; closeDialog(); changed(0); view = "result"; render(); toast("本轮已保存为完成记录");
+    lastRecordId = record.id; closeDialog(); changed(0); view = "result"; syncBrowserHistory(); render(); toast("本轮已保存为完成记录");
   }
   function openFinishConfirm() {
     const draft = currentDraft(); if (!draft) return;
@@ -1244,7 +1366,7 @@ export function createApp() {
         return;
       }
       case "toggle-theme":
-        vault.preferences.theme = vault.preferences.theme === "dark" ? "light" : "dark"; changed(); applyTheme(); updateThemeIconOnly(); return;
+        vault.preferences.theme = vault.preferences.theme === "dark" ? "light" : "dark"; changed(); applyTheme(); return;
       case "window-minimize": void minimizeWindow(); return;
       case "window-toggle-maximize": void toggleMaximizeWindow(); return;
       case "home": case "nav": {
@@ -1258,6 +1380,13 @@ export function createApp() {
         toast(ok ? "已保存" : `保存失败：${storageBlocked ? loadWarning : saveError}`); updateSaveBadge(); return;
       }
       case "dismiss-warning": loadWarning = ""; render(); return;
+      case "load-sample": {
+        const parsed = parseBankForVault(sampleBankMd);
+        const preview = previewImport(vault, parsed.bank, parsed.diagnostics, { targetBankUid: null, linkCandidates: false, mode: "append" });
+        vault = cloneVault(preview.next); chooseBank(preview.targetBankUid); nextRevision(); changed(0); render();
+        toast("已导入示例题库（15 题），点「开始刷题」体验");
+        return;
+      }
       case "import-markdown": dialog = null; await openImportCenter(); return;
       case "standard-import-file": await importStandardPickedFile(); return;
       case "download-format-spec": await downloadStandardResource("spec"); return;
@@ -1401,7 +1530,7 @@ export function createApp() {
         if (bankUid) await exportReview(bankUid, selection, r); return;
       }
       case "start-bank": { const b = pickBank(bankUid); if (b) startNormal(b); return; }
-      case "resume-bank": chooseBank(bankUid); view = "study"; render(); return;
+      case "resume-bank": chooseBank(bankUid); view = "study"; syncBrowserHistory(); render(); return;
       case "retry-record-bank": { const b = pickBank(bankUid); if (!b || b.deletedAt !== undefined) { toast("原题库已移入回收站，可从备份恢复或另建题库"); return; } startNormal(b); return; }
       case "set-quiz-mode": {
         const mode = el.dataset.mode;
@@ -1643,7 +1772,34 @@ export function createApp() {
         };
         render(); return;
       }
-      case "open-record": lastRecordId = el.dataset.record ?? null; view = "result"; if (lastRenderedView === "result") pendingFocusSelector = ".result-hero h1"; render(); window.scrollTo({ top: 0 }); return;
+      case "nav-filter-type": {
+        navFilterType = el.dataset.filter ?? "all";
+        refreshStudy("none");
+        return;
+      }
+      case "toggle-mobile-nav": {
+        const panel = root.querySelector<HTMLDetailsElement>(".study-questions");
+        if (!panel) return;
+        panel.open = !panel.open;
+        if (panel.open) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
+      case "result-filter": {
+        const next = el.dataset.filter;
+        if (next === "all" || next === "wrong" || next === "unanswered" || next === "pending" || next === "starred") {
+          resultFilter = next; resultPage = 0; render();
+        }
+        return;
+      }
+      case "result-more": {
+        resultPage += 1; render();
+        return;
+      }
+      case "result-show-all": {
+        resultPage = 9999; render();
+        return;
+      }
+      case "open-record": lastRecordId = el.dataset.record ?? null; view = "result"; syncBrowserHistory(); if (lastRenderedView === "result") pendingFocusSelector = ".result-hero h1"; render(); window.scrollTo({ top: 0 }); return;
       case "toggle-result-answer": {
         const uid = el.dataset.uid; const index = Number(el.dataset.index);
         if (!uid || !Number.isInteger(index)) return;
@@ -1666,8 +1822,9 @@ export function createApp() {
       }
       case "toggle-all-results": {
         const r = vault.history.find((x) => x.id === lastRecordId); if (!r) return;
-        const visible = Math.min(r.answers.length, (resultPage + 1) * RESULT_PAGE_SIZE);
-        const rows = r.answers.slice(0, visible);
+        const filtered = r.answers.filter((row) => matchesResultFilter(row));
+        const visible = Math.min(filtered.length, (resultPage + 1) * RESULT_PAGE_SIZE);
+        const rows = filtered.slice(0, visible);
         const allExpanded = rows.every((row) => expandedResults.has(row.questionUid));
         for (const row of rows) { if (allExpanded) expandedResults.delete(row.questionUid); else expandedResults.add(row.questionUid); }
         pendingFocusSelector = '[data-action="toggle-all-results"]';
@@ -1759,9 +1916,6 @@ export function createApp() {
       case "finish-ended": finishCurrent("ended"); return;
       default: return;
     }
-  }
-  function updateThemeIconOnly() {
-    const icon = document.getElementById("theme-icon"); if (icon) icon.textContent = vault.preferences.theme === "dark" ? "☀" : "☾";
   }
   function selectOption(letter: string) {
     const draft = currentDraft(); const q = draft ? orderForDraft(vault, draft)[draft.currentIndex] : undefined; if (!draft || !q || draft.paused) return;
@@ -1985,6 +2139,23 @@ export function createApp() {
       if (view === "study") { event.preventDefault(); confirmAndAdvance(); }
       return;
     }
+    if (target instanceof HTMLInputElement && (target.id === "fill-answer" || target.dataset.blank) && view === "study") {
+      if (!event.isComposing && event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        const draft = currentDraft(); const q = draft ? orderForDraft(vault, draft)[draft.currentIndex] : undefined;
+        if (!draft || !q) return;
+        const ans = ensureAnswer(q.uid);
+        if (ans.revealed || ans.referenceViewed) {
+          if (draft.currentIndex >= orderForDraft(vault, draft).length - 1) openFinishConfirm();
+          else moveQuestion(1);
+        } else if (draft.mode === "instant") {
+          submitTypedAnswer();
+        } else {
+          confirmAndAdvance();
+        }
+        return;
+      }
+    }
     if (target instanceof HTMLTextAreaElement && target.id === "fill-answer" && view === "study") {
       const command = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && !event.altKey && (command === "z" || command === "y")) {
@@ -2093,6 +2264,28 @@ export function createApp() {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden" && view === "study" && currentDraft() && !currentDraft()?.paused) { checkpointCurrent(); changed(0); }
     });
+    const desktopMq = typeof window.matchMedia === "function" ? window.matchMedia("(min-width: 821px)") : null;
+    if (desktopMq) {
+      const syncNavOpen = (isDesktop: boolean) => {
+        const panel = root.querySelector<HTMLDetailsElement>(".study-questions");
+        if (panel) panel.open = isDesktop;
+      };
+      desktopMq.addEventListener?.("change", (ev) => syncNavOpen(ev.matches));
+    }
+    window.addEventListener("popstate", () => {
+      if (isTauriRuntime()) return;
+      historySyncing = true;
+      try {
+        if (keyboardHelpOpen) { keyboardHelpOpen = false; render(); return; }
+        if (dialog || confirm) { closeDialog(); render(); return; }
+        const raw = window.location.hash.replace(/^#\/?/, "");
+        const allowed: View[] = ["home", "study", "review", "history", "result", "settings", "editor", "import"];
+        const target = (allowed.includes(raw as View) ? raw : "home") as View;
+        if (target !== view) setView(target, true);
+      } finally {
+        historySyncing = false;
+      }
+    });
     window.addEventListener("beforeunload", (event) => {
       if (storageBlocked) return;
       checkpointCurrent();
@@ -2113,6 +2306,7 @@ export function createApp() {
     const drafts = active.filter((b) => vault.activeDrafts[b.uid]);
     const resume = drafts.find((b) => b.uid === remembered) ?? drafts[0];
     if (resume) { chooseBank(resume.uid); view = "study"; } else view = "home";
+    syncBrowserHistory(true);
     bind(); render();
     if (!storageBlocked && (loaded.source === "legacy" || loaded.source === "native-backup" || loaded.source === "browser-backup")) {
       changed(0); void persistNow();

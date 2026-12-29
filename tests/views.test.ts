@@ -15,7 +15,8 @@ const [q1, q2, q3, q4, q5, q6, q7, q8, q9] = bank.questions as Question[];
 describe("题目卡片与选项状态", () => {
   it("未揭示时只高亮选择，不展示答案或解析", () => {
     const html = renderQuestionCard(q1!, "A", false, { mode: "batch", starred: false, number: 2 });
-    expect(html).toContain("02 / Q1 · 单选");
+    expect(html).toContain('class="question-type-tag single">单选</span>');
+    expect(html).toContain('class="question-orig-id is-different">原 Q1</span>');
     expect(html).toContain("option-item selected");
     expect(html).not.toContain("correct\">");
     expect(html).not.toContain("explanation-box");
@@ -37,6 +38,11 @@ describe("题目卡片与选项状态", () => {
     expect(renderOptions(q2!, "AC", false, "instant")).toContain("确认选择（2 项）");
     expect(renderQuestionCard(q2!, "AC", true, { mode: "instant", starred: false })).toContain("回答错误");
     expect(renderQuestionCard(q2!, "AC", false, { mode: "batch", starred: false })).not.toContain("confirm-multi");
+  });
+  it("同题号顺序时弱化显示 Q1，不重复加「原」前缀", () => {
+    const html = renderQuestionCard(q1!, "", false, { mode: "instant", starred: false, number: 1 });
+    expect(html).toContain('class="question-orig-id">Q1</span>');
+    expect(html).not.toContain("原 Q1");
   });
   it("用户控制的文本作 HTML 转义", () => {
     const q: Question = { ...q1!, stem: "<img src=x onerror=alert(1)>", choices: [{ letter: "A", text: "<script>x</script>" }] };

@@ -7,12 +7,13 @@ import { renderConfirmOverlay, renderKeyboardHelpOverlay } from "../src/views/ov
 import { renderAboutView, renderSettingsView } from "../src/views/settings";
 
 describe("页面壳视图", () => {
-  it("首页空状态由题库数据渲染，包含主要导入入口", () => {
+  it("首页空状态由题库数据渲染，包含示例题库与主要导入入口", () => {
     const html = renderHomeView({
       vault: blankVault(0), warning: "", dueAllCount: () => 0, dueForBank: () => [],
       esc: escapeHtml, attr: escapeAttr, formatDuration: () => "00:00", stamp: () => "日期",
     });
     expect(html).toContain("从第一套题开始");
+    expect(html).toContain('data-action="load-sample"');
     expect(html).toContain('data-action="import-markdown"');
     expect(html).not.toContain("quiz-mode-picker");
   });
@@ -27,6 +28,8 @@ describe("页面壳视图", () => {
     expect(about).toContain("&lt;title&gt;");
     const confirm = renderConfirmOverlay({ title: "<确认>", html: "正文", confirmLabel: "继续" }, escapeHtml, escapeAttr);
     expect(confirm).toContain("&lt;确认&gt;");
+    const readonlyConfirm = renderConfirmOverlay({ title: "版本历史", html: "列表", confirmLabel: "关闭", dismissOnly: true }, escapeHtml, escapeAttr);
+    expect(readonlyConfirm).not.toContain("取消 / 返回");
     expect(renderKeyboardHelpOverlay("study")).toContain("Ctrl");
   });
 });

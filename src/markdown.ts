@@ -61,6 +61,25 @@ export function splitFencedCode(text: string | null | undefined): FencedCode {
 }
 
 /**
+ * 将题干等 Markdown 文本压成干净的单行摘要，供复习列表、结果页与编辑器预览使用。
+ * 去掉代码块、表格竖线、强调符号与多余空白，避免把裸语法直接展示给用户。
+ */
+export function plainTextPreview(text: string | null | undefined, maxLen = 120): string {
+  if (!text) return "";
+  let out = normalizeNewlines(text);
+  out = out.replace(/```[\w+#.-]*\n[\s\S]*?```/g, " [代码] ");
+  out = out.replace(/`([^`]+)`/g, "$1");
+  out = out.replace(/^\s*\|[-\s|:]+\|\s*$/gm, " ");
+  out = out.replace(/\|/g, " ");
+  out = out.replace(/\*\*(.+?)\*\*/g, "$1");
+  out = out.replace(/\*([^*]+)\*/g, "$1");
+  out = out.replace(/^#{1,6}\s+/gm, "");
+  out = out.replace(/^[-*+]\s+/gm, "");
+  out = out.replace(/\s+/g, " ").trim();
+  return out.length > maxLen ? `${out.slice(0, maxLen)}…` : out;
+}
+
+/**
  * 轻量 Markdown 渲染。
  * 处理顺序：代码块 → 整体 HTML 转义 → 行内格式 / 列表 → 表格 → 段落 → 还原占位符。
  * 代码块与表格先抽出为 %%CODEBLOCK_n%% / %%TABLE_n%% 占位符，

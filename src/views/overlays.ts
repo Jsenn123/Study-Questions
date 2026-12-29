@@ -5,10 +5,15 @@ export interface ConfirmViewState {
   html: string;
   confirmLabel: string;
   danger?: boolean;
+  /** 只读信息弹窗（如版本历史）只显示一个关闭按钮，避免两个按钮干同一件事。 */
+  dismissOnly?: boolean;
 }
 
 export function renderConfirmOverlay(state: ConfirmViewState, esc: Escape, attr: Escape): string {
-  return `<div class="modal-backdrop"><section class="modal-card ${state.html.includes("list-row") ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${attr(state.title)}"><button class="modal-x" data-action="close-confirm" aria-label="关闭">×</button><span class="eyebrow">CONFIRM / REVIEW</span><h2>${esc(state.title)}</h2><div class="confirm-body">${state.html}</div><div class="modal-actions"><button class="btn" data-action="close-confirm">取消 / 返回</button><button class="btn ${state.danger ? "btn-danger" : "btn-primary"}" data-action="confirm-accept">${esc(state.confirmLabel)}</button></div></section></div>`;
+  const actions = state.dismissOnly
+    ? `<button class="btn btn-primary" data-action="close-confirm">${esc(state.confirmLabel)}</button>`
+    : `<button class="btn" data-action="close-confirm">取消 / 返回</button><button class="btn ${state.danger ? "btn-danger" : "btn-primary"}" data-action="confirm-accept">${esc(state.confirmLabel)}</button>`;
+  return `<div class="modal-backdrop"><section class="modal-card ${state.html.includes("list-row") ? "wide" : ""}" role="dialog" aria-modal="true" aria-label="${attr(state.title)}"><button class="modal-x" data-action="close-confirm" aria-label="关闭">×</button><span class="eyebrow">CONFIRM / REVIEW</span><h2>${esc(state.title)}</h2><div class="confirm-body">${state.html}</div><div class="modal-actions">${actions}</div></section></div>`;
 }
 
 export function renderKeyboardHelpOverlay(view: string): string {
